@@ -191,6 +191,22 @@ details ul {
 #notice {
   color: var(--muted);
 }
+.fault-warning {
+  margin-top: 14px;
+  padding: 12px 16px;
+  background: var(--sheet);
+  border: 1px solid var(--hot);
+  border-left-width: 5px;
+  border-radius: 8px;
+}
+.fault-warning h2 {
+  color: var(--hot);
+  font-size: 1.12rem;
+}
+.fault-warning ul {
+  margin: 4px 0 0;
+  padding-left: 1.3rem;
+}
 #active[data-alarm="true"] {
   color: var(--hot);
   font-weight: 700;

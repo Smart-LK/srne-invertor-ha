@@ -61,13 +61,13 @@ class BatterySourceTests(unittest.TestCase):
             (0x7FFF, [0] * 4, "unknown"),
         ]:
             with self.subTest(mode=mode, faults=faults):
-                data = provenance([0, mode, 0, 0, 0, 0, 0, 7], faults)
+                data = provenance(mode, 7, faults)
                 self.assertEqual(data["bms_link"], key)
                 self.assertEqual("estimat" in data["battery_soc_label"], key == "open")
                 if key == "configured":
                     self.assertIn("BMS prin invertor", data["battery_voltage_label"])
                 self.assertNotIn("estimat", data["battery_voltage_label"])
-        self.assertEqual(provenance(None, [0] * 4)["bms_link"], "unknown")
+        self.assertEqual(provenance(None, None, [0] * 4)["bms_link"], "unknown")
 
     def test_transition_republishes_only_two_names_with_same_entity_ids(self):
         bridge = make_bridge()
@@ -75,7 +75,7 @@ class BatterySourceTests(unittest.TestCase):
         configs = []
         for mode in (0, 1, 1):
             bridge.client.publish.reset_mock()
-            bridge.publish(provenance([0, mode, 0, 0, 0, 0, 0, 7], [0] * 4), PROFILE)
+            bridge.publish(provenance(mode, 7, [0] * 4), PROFILE)
             configs.append(
                 {
                     c.args[0]: json.loads(c.args[1])

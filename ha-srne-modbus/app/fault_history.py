@@ -1,0 +1,116 @@
+"""P10 history on a single serial connection. Never acknowledge a live alarm here."""
+
+import logging
+import time
+from dataclasses import dataclass
+
+from panel import decode_clock, fault_text
+
+_LOG = logging.getLogger(__name__)
+BASE, SLOT_WORDS, BANK = 0xF800, 16, 16
+
+
+@dataclass(frozen=True)
+class Scan:
+    records: list[dict]
+    slots_read: int
+    capacity: int
+
+    @property
+    def complete(self):
+        return self.slots_read == self.capacity
+
+    def state(self):
+        ordered = sorted(self.records, key=lambda item: item["time"] or "", reverse=True)
+        data = {
+            "fault_history": ordered,
+            "fault_history_slots": self.slots_read,
+            "fault_history_capacity": self.capacity,
+        }
+        if self.complete:  # otherwise neither the total nor the latest record is known
+            data["fault_count"] = len(ordered)
+            if ordered and ordered[0]["time"]:
+                data.update(latest_fault_desc=ordered[0]["desc"], latest_fault_time=ordered[0]["time"])
+        return data
+
+
+class FaultHistory:
+    def __init__(self, mb):
+        self.mb = mb
+        self.latest: Scan | None = None
+        self.upper_bank_seen = False
+
+    def refresh(self) -> Scan:
+        records = []
+        readable = unsupported_upper = 0
+        for slot in range(2 * BANK):
+            address = BASE + slot * SLOT_WORDS
+            words = self.mb.read_registers(address, SLOT_WORDS)
+            if words is None and slot >= BANK and self.mb.last_read_exception == 2:
+                unsupported_upper += 1  # CRC-checked illegal address, NOT timeout
+                continue
+            if not words or len(words) != SLOT_WORDS:
+                break  # keep what was read; do not spend 32 timeouts on a broken link
+            code = words[0]
+            if code in (0xFFFF, 0x7FFF):
+                if slot >= BANK and all(word == code for word in words):
+                    unsupported_upper += 1
+                continue  # missing header is neither a real LCD code nor a verified empty slot
+            readable += 1
+            if slot >= BANK:
+                self.upper_bank_seen = True
+            if code:  # zero is the protocol's explicit invalid/empty record
+                when = decode_clock(words[1:4])
+                records.append(
+                    {
+                        "record": slot,
+                        "code": code,
+                        "desc": fault_text(code),
+                        "time": when.isoformat(sep=" ") if when else None,
+                    }
+                )
+        # Both 16- and 32-slot layouts are documented. Once an upper slot has
+        # been readable on this connection, never downgrade because it vanished.
+        short = not self.upper_bank_seen and readable == BANK and unsupported_upper == BANK
+        self.latest = Scan(records, readable, BANK if short else 2 * BANK)
+        _LOG.info(
+            "P10: %d înregistrări, %d/%d poziții lizibile", len(records), readable, self.latest.capacity
+        )
+        return self.latest
+
+    def clear(self, permitted, report) -> str:
+        """Single guarded FC16 (one word). Retry only reads, never the command."""
+        report("Citesc istoricul înainte de ștergere. Nu am trimis încă scrierea.")
+        before = self.refresh()
+        if not before.complete:
+            return f"Istoric necitit integral ({before.slots_read}/{before.capacity} poziții); nu am scris."
+        count = len(before.records)
+        if not count:
+            return f"Istoric deja gol ({before.slots_read} poziții verificate); nu am scris."
+        if not permitted():  # P10 takes time: recheck lease, deadline and connection
+            return "Comandă expirată sau R/W revocat înainte de ștergere; nu am scris."
+        ack = self.mb.write_registers(0xDF02, [0x00CC])
+        receipt = "ACK primit" if ack else self.mb.last_write_error
+        report(
+            f"Verific ștergerea în istoricul invertorului ({count} înainte; {receipt}). Așteaptă recitirea."
+        )
+        after = self.refresh()
+        if ack and (not after.complete or after.records):
+            time.sleep(1)  # allow for a deferred erase; the second pass is FC03 only
+            after = self.refresh()
+        if not after.complete:
+            return (
+                f"Ștergere neverificată: {after.slots_read}/{after.capacity} poziții recitite "
+                f"({count} înregistrări înainte; {receipt})."
+            )
+        if not after.records:
+            observation = f"{count} → 0 înregistrări ({after.slots_read} poziții recitite)."
+            if ack:
+                return f"Ștergere confirmată: {observation} Erorile LCD active nu se șterg."
+            return f"Istoric gol la recitire: {observation} Scriere neconfirmată: {receipt}."
+        detail = (
+            "aceleași înregistrări"
+            if after.records == before.records
+            else "lista s-a schimbat, dar nu este goală"
+        )
+        return f"Ștergere neconfirmată: {count} → {len(after.records)} înregistrări, {detail} ({receipt})."

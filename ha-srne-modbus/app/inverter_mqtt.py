@@ -29,12 +29,13 @@ import paho.mqtt.client as mqtt
 import serial
 
 from backup_supply import BackupSupply
-from battery_source import LABELS, provenance
+from battery_source import LABELS, provenance, read_bms_settings
 from energy import BatteryEnergy
+from fault_history import FaultHistory
 from grid_meter import GridImportMeter, counter32
 from panel_session import EDIT_SECONDS, PanelSession
 from panel import (BY_COMMAND, CURRENT_LIMITS, LIMIT_BY_COMMAND, MODEL, ON_OFF, PANEL_COMMANDS, SETTINGS,
-                   active_faults, catalog, fault_text, supported_profile)
+                   active_faults, catalog, complete_faults, decode_clock, supported_profile)
 from panel_web import start_ingress
 
 # --- Config -------------------------------------------------------------------
@@ -110,15 +111,6 @@ def _dec_str(regs): return ''.join(chr(r&0xFF) if 32<=r&0xFF<127 else '' for r i
 def _is_unset(v): return v in (0x7FFF, 0xFFFF)
 
 
-def decode_clock(regs):
-    year_month, day_hour, min_sec = regs
-    try:
-        return datetime(2002 + (year_month >> 8), year_month & 255,
-                        day_hour >> 8, day_hour & 255, min_sec >> 8, min_sec & 255)
-    except ValueError:
-        return None
-
-
 # SRNE v1.96 §3.4 uses device-specific meanings for 04..0B.
 MODBUS_ERRORS = {1: "funcție nesuportată", 2: "registru sau bloc nesuportat", 3: "valoare nepermisă",
                  4: "operație neacceptată", 5: "parolă incorectă", 6: "cadru sau CRC nevalid",
@@ -165,6 +157,7 @@ class ModbusRTU:
         self.read_only = read_only
         self.write_guard = write_guard
         self.last_write_error = ""
+        self.last_read_exception = None
         self._baudrate = baudrate
         self._ser = None
         # Nu intercalăm o comandă MQTT cu o tranzacție de polling pe același port.
@@ -201,12 +194,14 @@ class ModbusRTU:
     def read_registers(self, reg: int, cnt: int) -> list | None:
         if not 1 <= cnt <= 32:
             raise ValueError("FC03: sunt permise blocuri de 1–32 registre")
+        self.last_read_exception = None
         with self._lock:
             self._send(_fc03(self.device_addr, reg, cnt))
             frame, is_exc = _recv_slave_frame(self._ser, self.device_addr, cnt)
         if frame is None:
             logging.warning(f"Timeout FC03 0x{reg:04X}x{cnt}"); return None
         if is_exc:
+            self.last_read_exception = frame[2]
             logging.warning("Exception FC03 0x%04X: %s", reg, exception_text(frame[2])); return None
         return [struct.unpack(">H", frame[3+i*2:5+i*2])[0] for i in range(cnt)]
 
@@ -462,34 +457,6 @@ def read_panel(mb):
     return settings
 
 
-def read_fault_records(mb: ModbusRTU) -> list | None:
-    """P10: istoric, nu starea curentă. None dacă citirea e incompletă."""
-    faults=[]
-    for rec in range(32):
-        base=0xF800+rec*0x10
-        r=mb.read_registers(base,16)
-        if not r or len(r) != 16: return None
-        fc=r[0]
-        if fc==0: continue
-        when = decode_clock(r[1:4])
-        faults.append({"record": rec, "code": fc, "desc": fault_text(fc),
-                       "time": when.isoformat(sep=" ") if when else None})
-        time.sleep(0.05)
-    logging.info(f"Fault records: {len(faults)} în istoric")
-    return faults
-
-
-def history_state(records):
-    if records is None:  # incomplete scan: unknown, not an empty history
-        return {}
-    ordered = sorted(records, key=lambda item: item["time"] or "", reverse=True)
-    result = {"fault_count": len(records), "fault_history": ordered}
-    if ordered and ordered[0]["time"]:
-        result["latest_fault_desc"] = ordered[0]["desc"]
-        result["latest_fault_time"] = ordered[0]["time"]
-    return result
-
-
 def read_product_info(mb: ModbusRTU) -> dict:
     """P00: citit o data la startup."""
     info={}
@@ -534,11 +501,16 @@ def read_fast(mb: ModbusRTU, retry_dc=False) -> dict | None:
     r=mb.read_registers(*BLOCKS["rtc_temperatures"])
     if r:
         result.update(parse_p02_old_temps(r))
-        result.update(active_faults(r[:4]))
-    else:
-        r = mb.read_registers(*BLOCKS["active_fault_codes"])
-        if r:
-            result.update(active_faults(r))
+    codes = r[:4] if r else None
+    if not complete_faults(codes):
+        # The long block may contain filler. Take the most recent readable
+        # word at each LCD address, strictly within THIS poll (never from P10).
+        short = mb.read_registers(*BLOCKS["active_fault_codes"])
+        if short:
+            codes = ([old if _is_unset(new) else new for old, new in zip(codes, short)]
+                     if codes and len(codes) == len(short) else short)
+    if codes:
+        result.update(active_faults(codes))
     time.sleep(0.1)
     r=mb.read_registers(*BLOCKS["daily"])
     if r: result.update(parse_f02c(r)); time.sleep(0.1)
@@ -715,7 +687,10 @@ def publish_discovery(client, cfg: dict, pi: dict, bms_link="unknown", *, batter
             p["default_entity_id"] = f"sensor.srne_invertor_{SENSOR_IDS[key]}"
         if key in ("battery_soc", "battery_voltage"):
             p["json_attributes_topic"] = state
-            p["json_attributes_template"] = "{{ {'bucla_bms': value_json.get('bms_loop_status'), 'interfata': value_json.get('bms_interface_code')} | tojson }}"
+            p["json_attributes_template"] = ("{{ {'bucla_bms': value_json.get('bms_loop_status'), "
+                                             "'interfata': value_json.get('bms_interface_code'), "
+                                             "'protocol': value_json.get('bms_protocol_name'), "
+                                             "'cod_protocol': value_json.get('bms_protocol')} | tojson }}")
         if key in ("battery_charge_total_kwh", "battery_discharge_total_kwh"):
             source = key.removesuffix("_total_kwh")
             p["json_attributes_topic"] = state
@@ -834,7 +809,7 @@ def publish_discovery(client, cfg: dict, pi: dict, bms_link="unknown", *, batter
 
 # Old service topics remain available, but opting in to edit the panel does
 # NOT implicitly enable loss of power, equalization or erasing energy totals.
-BUTTON_WRITES = {"clear_faults": (0xDF02, 0xCC), "clear_stats": (0xDF02, 0xBB),
+BUTTON_WRITES = {"clear_stats": (0xDF02, 0xBB),
                  "power_on": (0xDF00, 1), "power_off": (0xDF00, 0), "equalize": (0xDF0D, 1)}
 SERVICE_COMMANDS = {"clear_stats", "power_on", "power_off", "power_onoff", "equalize"}
 
@@ -846,7 +821,7 @@ def command_value(key, payload, cfg):
         return BY_COMMAND[key].decode_command(payload)
     if key in LIMIT_BY_COMMAND:
         return LIMIT_BY_COMMAND[key].decode_command(payload, cfg)
-    if key in (*BUTTON_WRITES, "sync_clock") and payload == "1":
+    if key in (*BUTTON_WRITES, "sync_clock", "clear_faults") and payload == "1":
         return 1
     if key == "power_onoff" and payload in ("0", "1"):
         return int(payload)
@@ -898,16 +873,18 @@ def change_setting(mb, setting, target, permitted, expected=None):
     return f"Meniu {setting.number}: neconfirmat ({why}); valoare recitită: {actual}."
 
 
-def perform_command(mb, bridge, request, records):
+def perform_command(mb, bridge, request, history):
     """Only called by the serial owner; never perform I/O on Paho's thread."""
     key, value = request.key, request.value
     permitted = lambda: bridge.permits(request)
     if not permitted():
         bridge.report("Comandă expirată sau legătură indisponibilă; nu am scris.")
-        return records
+        return
     setting = BY_COMMAND.get(key) or LIMIT_BY_COMMAND.get(key)
     if setting is not None:
         message = change_setting(mb, setting, value, permitted, request.expected)
+    elif key == "clear_faults":
+        message = history.clear(permitted, bridge.report)
     elif key == "sync_clock":
         message = mb.sync_rtc(permitted)
     else:
@@ -915,23 +892,14 @@ def perform_command(mb, bridge, request, records):
             battery = mb.read_registers(*BLOCKS["battery_model"])
             if not battery or battery[4] not in (1, 2) or read_setting(mb, 0xE206) != 1:
                 bridge.report("Egalizare refuzată: necesită profil SLD/FLD și egalizare deja activată.")
-                return records
+                return
         if not permitted():
             bridge.report("Comandă expirată; nu am scris.")
-            return records
+            return
         reg, word = (0xDF00, value) if key == "power_onoff" else BUTTON_WRITES[key]
         ack = mb.write_register(reg, word)
         message = f"{key}: " + ("ACK primit" if ack else f"neconfirmat ({mb.last_write_error})")
-        if key == "clear_faults":
-            # DF02=CC clears history only. Never set the current alarm to OFF,
-            # nor assume an empty history from just an echo of our request.
-            records = read_fault_records(mb)
-            status = "ACK primit" if ack else mb.last_write_error
-            history = ("ștergere neverificată: istoric necitit" if records is None else
-                       f"istoricul nu este gol: {len(records)} înregistrări" if records else "istoric gol, verificat prin recitire")
-            message = f"Ștergere istoric: {status}; {history}."
     bridge.report(message)
-    return records
 
 
 class MqttBridge:
@@ -948,6 +916,7 @@ class MqttBridge:
         self.availability = f"{self.base}/availability"
         self.discovery_pending = Event()
         self.ready_for_commands = Event()
+        self.clearing_history = Event()
         self.pending = Queue(maxsize=1)
         self.generation = 0
         c = self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="srne_invertor_addon")
@@ -979,6 +948,8 @@ class MqttBridge:
     def cancel_pending(self):
         try:
             cancelled = self.pending.get_nowait()
+            if cancelled.key == "clear_faults":
+                self.clearing_history.clear()
             self.report(f"{cancelled.key}: comandă anulată; nu am scris.")
         except Empty:
             pass
@@ -1071,7 +1042,7 @@ class MqttBridge:
         return {"data": self.fresh_sample(), "menu": self.menu, "writable": bool(seconds), "can_unlock": allowed,
                 "mode_on": bool(allowed and self.panel.active_lease()), "edit_seconds": seconds,
                 "write_lock": self.cfg["write_lock"], "read_only": self.cfg["read_only"],
-                "energy_voltage_mode": self.cfg["energy_voltage_mode"],
+                "energy_voltage_mode": self.cfg["energy_voltage_mode"], "clearing_history": self.clearing_history.is_set(),
                 "mqtt": self.client.is_connected(), "result": self.last_result}
 
     def submit_panel(self, key, payload, lease, expected=None):
@@ -1089,9 +1060,15 @@ class MqttBridge:
             if not self.can_arm() or not self.panel.seconds(lease):
                 raise RuntimeError("Scrieri blocate: verifică R/W, profilul, USB și MQTT.")
             value = command_value(key, payload, self.cfg)
+            if key == "clear_faults":
+                if self.clearing_history.is_set():
+                    raise RuntimeError("Ștergerea istoricului este deja în curs; așteaptă rezultatul recitirii.")
+                self.clearing_history.set()  # mark busy before handing over to the serial owner
             try:
                 self.pending.put_nowait(Request(key, value, self.generation, time.monotonic() + 15, lease, expected))
             except Full:
+                if key == "clear_faults":
+                    self.clearing_history.clear()
                 raise RuntimeError("Altă comandă așteaptă deja.") from None
 
     def permits(self, request):
@@ -1155,7 +1132,7 @@ def poll_session(mb, bridge, cfg):
     battery_energy = BatteryEnergy()
     grid_meter = GridImportMeter()
     backup = BackupSupply()
-    fault_records = None
+    history = FaultHistory(mb)
     next_slow = next_fault = 0
     previous_codes = previous_bms_status = None
 
@@ -1177,20 +1154,23 @@ def poll_session(mb, bridge, cfg):
         data.update(product_info)
         data.update(slow_data)
         data.update(read_panel(mb))
-        # Read E215 and the active fault slots in the SAME poll. A slow-cached
-        # enabled bit alone is not proof of BMS traffic.
-        settings = mb.read_registers(*BLOCKS["inverter_bms"]) if supported_profile(product_info) else None
-        data.update(provenance(settings, data.get("fault_codes_raw")))
+        # Two LCD menus and the live fault slots from the same poll, not cached P10.
+        mode, protocol = (None, None)
+        if supported_profile(product_info):
+            mode, protocol = read_bms_settings(mb, BLOCKS["inverter_bms"])
+        data.update(provenance(mode, protocol, data.get("fault_codes_raw")))
         if data["bms_loop_status"] != previous_bms_status:
             previous_bms_status = data["bms_loop_status"]
-            logging.info("Baterie: %s", previous_bms_status)
+            if previous_bms_status:
+                logging.info("Baterie: %s", previous_bms_status)
         max_gap = freshness_limit(cfg)
         conversion = {"mode": cfg["energy_voltage_mode"], "max_gap": max_gap, "now": data.pop("_vbat_at", None)}
         battery_energy.apply(data, **conversion)
         if supported_profile(product_info):
             grid_meter.apply(data, lambda: mb.read_registers(*BLOCKS["grid_import_totals"]), **conversion)
         backup.apply(data, max_gap, sampled_at=data.pop("_ac_at", None))
-        data.update(history_state(fault_records))
+        if history.latest is not None:
+            data.update(history.latest.state())
         bridge.publish(data, product_info)
 
         # Optional history and settings must not delay the first live sample.
@@ -1205,20 +1185,22 @@ def poll_session(mb, bridge, cfg):
         if codes is not None:
             previous_codes = codes
         if start >= next_fault or changed:
-            fault_records = read_fault_records(mb)
-            next_fault = start + (cfg["slow_poll_interval"] if fault_records is not None else 60)
+            scan = history.refresh()
+            next_fault = start + (cfg["slow_poll_interval"] if scan.complete else 60)
 
         request = bridge.wait_command(max(0, start + cfg["poll_interval"] - time.monotonic()))
         if request is not None:
             mb.write_guard = partial(bridge.permits, request)
             try:
-                fault_records = perform_command(mb, bridge, request, fault_records)
+                perform_command(mb, bridge, request, history)
             except (OSError, TTYError):
                 bridge.report("Legătură serială pierdută. Comanda nu este confirmată și nu se retrimite.")
                 raise
             finally:
                 mb.write_guard = deny_write
-            if request.key == "clear_faults" and fault_records is None:
+                if request.key == "clear_faults":
+                    bridge.clearing_history.clear()
+            if request.key == "clear_faults" and (history.latest is None or not history.latest.complete):
                 next_fault = 0
             # Poll immediately: selectors, counters and active faults reflect
             # new reads, never the desired payload or a stale slow-poll cache.
@@ -1232,7 +1214,7 @@ def main():
     cfg = load_config()
     logging.basicConfig(level=cfg["log_level"], stream=sys.stdout,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    logging.info("SRNE Invertor Modbus v3.4.0 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
+    logging.info("SRNE Invertor Modbus v3.4.1 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
                  cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], cfg["read_only"], cfg["write_lock"], cfg["mqtt_topic_prefix"])
     mb = ModbusRTU(cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], read_only=cfg["write_lock"], write_guard=deny_write)
     bridge = MqttBridge(cfg)
