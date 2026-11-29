@@ -22,6 +22,7 @@ SAMPLE = PROFILE | {
     "panel": {"01": "Prioritate rețea (UTI)", "02": "50 Hz (50.0)", "06": "Prioritate panouri (CSO)"},
     "max_chg_current_a": 20,
     "bat_float_chg_volt_v": 31.6,
+    "bat_nominal_volt_v": 24, "bat_type_code": 9,
     "bat_pv_chg_max_a": 50,
 }
 
@@ -224,12 +225,13 @@ class CsvTests(unittest.TestCase):
         self.assertFalse(changes)
 
     def test_validation_ignores_file_permissions_and_never_imports_service(self):
-        text = file_with({"01": "SBU", "07": "25,0", "36": "80", "11": "23", "02": "50", "06": "PWN"})
+        text = file_with({"01": "SBU", "07": "25,0", "36": "80", "11": "31,4", "02": "50", "06": "PWN"})
         plan, changes = backup.preview_csv(text, SAMPLE, CFG)
-        self.assertEqual(set(changes), {"01", "07"})
+        self.assertEqual(set(changes), {"01", "07", "11"})
         self.assertEqual(changes["07"].expected, 200)
         flags = {r["number"]: r["status"] for r in plan["rows"]}
-        self.assertEqual(flags["11"], "Numai afișare")
+        self.assertEqual(flags["11"], "Modificare propusă")
+        self.assertEqual((changes["11"].expected, changes["11"].chemistry), (158, 9))
         self.assertIn("blocat", flags["36"])
         self.assertEqual(flags["02"], "Identic")
         for invalid in [

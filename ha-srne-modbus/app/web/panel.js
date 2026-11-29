@@ -10,6 +10,7 @@ const fmt = (v, unit = "") =>
   v == null ? "Necitit" : `${typeof v === "number" ? v.toLocaleString("ro-RO") : v}${unit ? " " + unit : ""}`;
 let snapshot = { data: {}, menu: {}, writable: false },
   group = null,
+  menuSignature = "",
   sending = false;
 const rows = new Map();
 
@@ -82,7 +83,11 @@ function showTab(name) {
       if (item.options) {
         input = el("select");
         input.append(new Option("Alege o opțiune…", ""));
-        for (const opt of item.options) input.append(new Option(opt, opt));
+        for (const opt of item.options) {
+          const option = new Option(opt, opt);
+          option.disabled = item.disabled_options?.includes(opt) || false;
+          input.append(option);
+        }
         // The LCD legend is browsable even in the default read-only mode.
         const legend = el("details"),
           list = el("ul");
@@ -92,10 +97,10 @@ function showTab(name) {
       } else {
         input = el("input");
         input.type = "number";
-        input.min = item.step;
+        input.min = item.min;
         input.step = item.step;
-        input.max = item.ceiling;
-        input.placeholder = "A";
+        input.max = item.max;
+        input.placeholder = item.unit || "Cod";
       }
       const note = el("small", null, "note");
       input.setAttribute("aria-label", "Valoare nouă: " + item.name);
@@ -107,7 +112,12 @@ function showTab(name) {
         send(
           item.command,
           input.value,
-          `Modifici ${item.name}?\nCitit: ${current.textContent}\nSolicitat: ${input.value} ${item.unit || ""}`,
+          `Modifici ${item.name}?\n${current.textContent} → ${input.value} ${item.unit || ""}` +
+            (item.number === "08"
+              ? "\nSchimbarea profilului poate modifica pragurile acumulatorului."
+              : ["32", "33"].includes(item.number)
+                ? "\nSchimbarea poate întrerupe comunicația BMS."
+                : ""),
         );
     } else if (item.number === "39") {
       const button = el("button", "Sincronizează ceasul…");
@@ -128,16 +138,24 @@ function updateRow(r) {
   const unknown = d.panel_unknown?.[item.number];
   current.textContent =
     value == null && unknown != null ? `Cod necunoscut: ${unknown}` : fmt(value, item.unit);
+  if (item.number === "33" && Number.isInteger(value))
+    current.textContent = `Cod ${String(value).padStart(2, "0")}${d.bms_protocol_name && !d.bms_protocol_name.startsWith("protocol ") ? " · " + d.bms_protocol_name : ""}`;
   if (r.sync) r.sync.disabled = !snapshot.writable || value == null;
   if (!input) return;
-  const limitOff = item.ceiling != null && item.ceiling < item.step;
-  input.disabled = !snapshot.writable || value == null || limitOff;
-  button.disabled = input.disabled || !input.value || !input.checkValidity() || String(value) === input.value;
-  r.note.textContent = limitOff
-    ? "Plafon de scriere neactivat"
-    : item.ceiling
-      ? `Plafon local ${item.ceiling} A`
-      : "";
+  const reason =
+    item.blocked ||
+    (value == null || (item.options && !item.options.includes(value))
+      ? "Valoare necitită sau necunoscută"
+      : "");
+  input.disabled = !snapshot.writable || Boolean(reason);
+  const same = item.options ? value === input.value : value === input.valueAsNumber;
+  const unusable = item.options && input.selectedOptions[0]?.disabled;
+  button.disabled = input.disabled || !input.value || !input.checkValidity() || same || unusable;
+  r.note.textContent =
+    reason ||
+    (snapshot.writable && !item.options
+      ? `${fmt(Number(input.min))}–${fmt(Number(input.max), item.unit)} · pas ${fmt(item.step)}`
+      : "");
 }
 
 function duration(seconds) {
@@ -171,18 +189,21 @@ function render() {
     : !snapshot.can_unlock
       ? "Editarea necesită profil identificat, USB și MQTT conectate."
       : snapshot.read_only
-        ? "R/W se activează aici, pentru 5 min. Comenzile prin MQTT sunt blocate."
-        : "R/W se activează aici sau din HA. Cât este activ, sunt permise și comenzile MQTT autorizate.";
+        ? "MQTT: doar citire."
+        : "MQTT: comenzi permise numai în R/W.";
   $("backup").dataset.state =
     d.backup_missing === true ? "absent" : d.backup_missing === false ? "present" : "unknown";
-  $("backup-status").textContent = d.backup_status || "Disponibilitate necunoscută · fără citire recentă";
-  $("backup-readings").textContent = `Intrare: ${fmt(d.grid_voltage, "V")} · ${fmt(d.grid_frequency, "Hz")}`;
-  $("backup-duration").textContent =
+  $("backup-readings").textContent =
+    `${fmt(d.grid_voltage ?? "—", "V")} / ${fmt(d.grid_frequency ?? "—", "Hz")}`;
+  const backupNote =
     d.backup_missing === true
-      ? `Fără rezervă de ${duration(d.backup_outage_s)} · observat din ${d.backup_outage_since?.slice(0, 19).replace("T", " ") || "—"}`
-      : d.backup_missing === false
-        ? "Prezența nu înseamnă consum din rețea."
-        : "Durată necunoscută";
+      ? `Indisponibilă · ${duration(d.backup_outage_s)}`
+      : d.backup_missing == null && d.timestamp
+        ? "Stare în verificare"
+        : "";
+  $("backup-duration").textContent = backupNote;
+  $("backup-duration").hidden = !backupNote;
+  $("backup").title = d.backup_status || "";
   const bms = d.bms_loop_status || (d.bms_menu_info ? `BMS (${d.bms_menu_info})` : "");
   $("bms-status").textContent = bms;
   $("bms-status").hidden = !bms;
@@ -194,25 +215,30 @@ function render() {
     : "Aștept o citire nouă de la invertor.";
   const metrics = [
     ["Putere PV", "pv_power", "W"],
-    ["Ieșire AC", "ac_active_power", "W"],
-    [d.battery_voltage_label || "Tensiune baterie", "battery_voltage", "V"],
-    [d.battery_soc_label || "SOC baterie", "battery_soc", "%"],
-    ["Import AC-in de la vecin (estimat)", "neighbor_import_total_kwh", "kWh"],
+    ["Sarcină AC", "ac_active_power", "W"],
+    [d.battery_voltage_label || "Tensiune acumulator", "battery_voltage", "V"],
+    [d.battery_soc_label || "SOC acumulator", "battery_soc", "%"],
+    ["Import energie AC", "neighbor_import_total_kwh", "kWh"],
   ];
   $("metrics").replaceChildren(
     ...metrics.map(([label, key, unit]) => {
       const n = el("div", null, "metric");
       n.append(el("small", label), el("strong", fmt(d[key], unit)));
+      if (key === "ac_active_power") n.append(el("small", d.ac_load_source || "Sursă nedeterminată"));
       return n;
     }),
   );
-  if (group === null && Object.keys(snapshot.menu).length) {
-    for (const name of [...Object.keys(snapshot.menu), "Erori", "Energie", "Setări CSV"]) {
+  const signature = JSON.stringify(snapshot.menu);
+  if (Object.keys(snapshot.menu).length && signature !== menuSignature) {
+    menuSignature = signature;
+    const tabs = [...Object.keys(snapshot.menu), "Erori", "Energie", "Setări CSV"];
+    $("tabs").replaceChildren();
+    for (const name of tabs) {
       const b = el("button", name);
       b.onclick = () => showTab(name);
       $("tabs").append(b);
     }
-    showTab(Object.keys(snapshot.menu)[0]);
+    showTab(tabs.includes(group) ? group : tabs[0]);
   }
   for (const r of rows.values()) updateRow(r);
   // Only *current* LCD codes belong in the overview. Don't re-announce the
@@ -239,7 +265,7 @@ function render() {
   );
   $("clear").textContent = snapshot.clearing_history ? "Verific istoricul…" : "Șterge doar istoricul…";
   $("clear").disabled = !snapshot.writable || snapshot.clearing_history || !(d.fault_count > 0);
-  $("neighbor-index").textContent = fmt(d.neighbor_import_total_kwh, "kWh") + " · estimat";
+  $("import-index").textContent = fmt(d.neighbor_import_total_kwh, "kWh") + " · estimat";
   $("meter-info").textContent =
     (d.neighbor_meter_status || "În așteptarea contoarelor AC-in.") +
     (d.neighbor_meter_since ? ` · de la ${d.neighbor_meter_since.slice(0, 19).replace("T", " ")}` : "");
@@ -248,33 +274,36 @@ function render() {
     b.disabled = !snapshot.writable || b.dataset.sent === "true";
   $("conversion-help").textContent =
     snapshot.energy_voltage_mode === "fixed"
-      ? "Mod fix: numai creșterile noi în Ah se convertesc la Vref."
-      : "Mod pe interval: pentru noii Ah folosim media Vbat observată (maximum 5 min) sau Vref dacă lipsesc citiri. Indexul acumulat nu se recalculează.";
-  const counters = [
-    ["Consumatori din AC-in de la pornirea contorului", "neighbor_load_kwh", "kWh"],
-    ["Încărcare din AC-in de la pornirea contorului", "neighbor_charge_ah", "Ah"],
-    ["Încărcare din AC-in (estimată)", "neighbor_charge_kwh", "kWh"],
-    ["Conversie la ultimul increment de încărcare AC-in", "neighbor_conversion", ""],
-    ["Tensiune folosită la conversia AC-in", "neighbor_conversion_v", "V"],
-    ["Vref de rezervă a contorului AC-in", "neighbor_meter_vref_v", "V"],
-    ["Consumatori din AC-in astăzi", "grid_load_today_kwh", "kWh"],
-    ["Încărcare din AC-in astăzi", "grid_charge_today_ah", "Ah"],
-    ["Energie PV totală", "pv_energy_total_kwh", "kWh"],
-    ["Energie totală la consumatori", "load_energy_total_kwh", "kWh"],
-    ["Încărcare totală baterie", "battery_charge_total_ah", "Ah"],
-    ["Descărcare totală baterie", "battery_discharge_total_ah", "Ah"],
+      ? "Conversie la Vref fixă."
+      : "Conversie la tensiunea medie; Vref dacă lipsesc citiri.";
+  const values = (id, list) =>
+    $(id).replaceChildren(
+      ...list.flatMap(([label, key, unit]) => [el("dt", label), el("dd", fmt(d[key], unit))]),
+    );
+  values("counters", [
+    ["Sarcină alimentată din rețea", "neighbor_load_kwh", "kWh"],
+    ["Încărcare din rețea (estimată)", "neighbor_charge_kwh", "kWh"],
+    ["Producție PV totală", "pv_energy_total_kwh", "kWh"],
+    ["Energie totală la ieșire", "load_energy_total_kwh", "kWh"],
+    ["Încărcare acumulator", "battery_charge_total_ah", "Ah"],
+    ["Descărcare acumulator", "battery_discharge_total_ah", "Ah"],
     ["Energie încărcată (estimată)", "battery_charge_total_kwh", "kWh"],
     ["Energie descărcată (estimată)", "battery_discharge_total_kwh", "kWh"],
-    ["Ultima conversie pentru încărcarea bateriei", "battery_charge_conversion", ""],
-    ["Tensiune folosită la încărcarea bateriei", "battery_charge_conversion_v", "V"],
-    ["Ultima conversie pentru descărcarea bateriei", "battery_discharge_conversion", ""],
-    ["Tensiune folosită la descărcarea bateriei", "battery_discharge_conversion_v", "V"],
-    ["Vref fixă de rezervă (estimată)", "battery_v_ref_v", "V"],
-    ["Factor de putere (calculat P/S)", "power_factor", ""],
-  ];
-  $("counters").replaceChildren(
-    ...counters.flatMap(([label, key, unit]) => [el("dt", label), el("dd", fmt(d[key], unit))]),
-  );
+  ]);
+  values("conversion-values", [
+    ["Încărcare din rețea", "neighbor_charge_ah", "Ah"],
+    ["Conversie AC", "neighbor_conversion", ""],
+    ["Tensiune de conversie AC", "neighbor_conversion_v", "V"],
+    ["Vref contor AC", "neighbor_meter_vref_v", "V"],
+    ["Sarcină din rețea astăzi", "grid_load_today_kwh", "kWh"],
+    ["Încărcare din rețea astăzi", "grid_charge_today_ah", "Ah"],
+    ["Conversie la încărcare", "battery_charge_conversion", ""],
+    ["Tensiune la conversie", "battery_charge_conversion_v", "V"],
+    ["Conversie la descărcare", "battery_discharge_conversion", ""],
+    ["Tensiune la conversie", "battery_discharge_conversion_v", "V"],
+    ["Vref acumulator", "battery_v_ref_v", "V"],
+    ["Factor de putere la ieșire", "power_factor", ""],
+  ]);
   if (snapshot.result && $("result").textContent !== snapshot.result) {
     $("result").textContent = snapshot.result;
     $("notice").textContent = "";
@@ -290,7 +319,7 @@ async function setMode(write) {
   if (
     write &&
     !window.confirm(
-      "Activezi R/W pentru 5 minute? Modificarea unui meniu din panou cere o confirmare separată." +
+      "Activezi editarea LCD pentru 5 minute? Confirmi separat fiecare schimbare din panou." +
         (snapshot.read_only
           ? " MQTT rămâne doar pentru citire."
           : " Și automatizările MQTT autorizate vor putea scrie în această fereastră."),
@@ -335,21 +364,16 @@ function renderPlan(plan) {
   for (const r of plan.rows) {
     const tr = el("tr"),
       action = el("td", r.status);
-    tr.append(
-      el("td", `${r.number} · ${r.name}`),
-      el("td", r.current || "—"),
-      el("td", r.desired || "—"),
-      action,
-    );
+    tr.append(el("td", r.name), el("td", r.current || "—"), el("td", r.desired || "—"), action);
     if (r.ready) {
-      const b = el("button", `Aplică _${r.number}…`);
+      const b = el("button", `Aplică ${r.number}…`);
       b.disabled = !snapshot.writable;
       action.replaceChildren(b);
       b.onclick = async () => {
         if (
           sending ||
           !snapshot.writable ||
-          !window.confirm(`Aplici din CSV: ${r.name}_${r.number}?\n${r.current} → ${r.desired}`)
+          !window.confirm(`Aplici din CSV: ${r.name}?\n${r.current} → ${r.desired}`)
         )
           return;
         sending = true;

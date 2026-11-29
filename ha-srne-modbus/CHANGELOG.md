@@ -1,5 +1,12 @@
 # Changelog — SRNE Invertor Modbus HA Addon
 
+## [3.5.0] — 2026-11-29
+
+- **Editare LCD în R/W**: curenți, profil de acumulator, praguri, temporizări și meniurile documentate ale profilului 24 V. Se citește registrul, se scrie o singură dată și se recitește. Rezultatul distinge valoarea păstrată de cea cerută; nu se dezactivează BMS pentru a scrie un prag. P05 se actualizează la fiecare sondaj în R/W și după comandă.
+- **07 / 28 / 36:** cu plafon 0, editarea manuală permite 0–80 A în pași de 1 A. Plafoanele pozitive rămân obligatorii. La 0, curenții sunt în continuare blocați prin MQTT și CSV. Blocarea strictă `write_lock` rămâne absolută.
+- CSV cu 34 de poziții, cinci coloane și aceleași metadate. Restaurare individuală și pentru 04/05, 09/10/11, 37/38, cu verificarea valorii inițiale. Chimia, protecțiile de descărcare, egalizarea, BMS și RTC nu se importă.
+- Afișare `NN_Parametru`, **Rețea de rezervă: V / Hz**, **Import energie AC** și **Sursa sarcinii AC** (invertor/bypass/transfer). Clase HA corectate pentru VA și factorul de putere. Aceleași ID-uri, indexuri și date persistente; nu se rescriu statisticile HA.
+
 ## [3.4.1] — 2026-11-29
 
 - **Șterge doar istoricul**: pre-citire, o singură comandă `DF02 = 0x00CC` (FC16, un singur registru) și verificare în P10, inclusiv recitire întârziată după ACK dacă este necesar. Rezultatul indică **înainte → după** și deosebește istoricul neschimbat de o citire incompletă. Nu se repetă scrierea și nu se resetează invertorul. Sloturile indisponibile nu sunt coduri LCD 65535/32767.
@@ -11,25 +18,25 @@
 
 - În dreapta sus, **Activează R/W…** funcționează cu opțiunile implicite, fără restart. Revine la R după 5 minute, la deconectare sau la cerere. Activarea nu scrie nimic în invertor. Plafoanele, lista de meniuri, pre-citirea și verificarea răspunsului rămân active.
 - **Schimbare de permisiuni:** `read_only: true` blochează acum **MQTT**, nu deblocarea manuală din Ingress. Pentru interdicție absolută (numai FC03), folosește noul `write_lock: true`. Cu `read_only: false`, automatizările existente trebuie să deschidă întâi **Mod R/W temporar**, să aștepte confirmarea `on` și să închidă după rezultat. Accesul de service rămâne opt-in separat.
-- **Alarmă AC-in indisponibil** și durata episodului observat, în antet și în Home Assistant. Verifică V/Hz de intrare chiar și pe baterie, cu confirmare la două citiri. Date lipsă sau USB deconectat nu devin pană la vecin. [Exemplu de notificare](PANEL.md#alarmă-pentru-rețeaua-de-rezervă).
-- **Conversie incrementală Ah → kWh:** implicit media Vbat observată (maximum 5 minute) doar pentru diferențe noi, Vref pentru intervale insuficiente; `energy_voltage_mode: fixed` rămâne disponibil. Se păstrează componenta directă în kWh, vechiul index virtual din 3.3, baza bateriei la Vref și ID-urile din HA. Fără recalcularea istoricului, fără a include consumul total al casei. Nu este contor de decontare.
+- **Alarmă AC-in indisponibil** și durata episodului observat, în antet și în Home Assistant. Verifică V/Hz de intrare chiar și pe acumulator, cu confirmare la două citiri. Date lipsă sau USB deconectat nu devin pană de rețea. [Exemplu de notificare](PANEL.md#alarmă-pentru-rețeaua-de-rezervă).
+- **Conversie incrementală Ah → kWh:** implicit media Vbat observată (maximum 5 minute) doar pentru diferențe noi, Vref pentru intervale insuficiente; `energy_voltage_mode: fixed` rămâne disponibil. Se păstrează componenta directă în kWh, vechiul index virtual din 3.3, baza contorului acumulatorului la Vref și ID-urile din HA. Fără recalcularea istoricului, fără a include consumul total al casei. Nu este contor de decontare.
 - Verificări cu registre/USB simulate, broker MQTT și browser; nu reprezintă validare pe un invertor fizic.
 
 ## [3.3.0] — 2026-11-29
 
 - Vederea generală și MQTT indică bucla BMS. În buclă închisă configurată, atât SOC cât și tensiunea sunt etichetate **BMS prin invertor**. SOC este estimat de invertor când bucla este dezactivată. Datele neconfirmate și alarma activă 58 au stări distincte; ID-urile existente sunt păstrate.
-- Contor virtual **Import AC-in de la vecin (estimat)** în panou și HA Energy. Pornește la zero, persistă per invertor, separă consumatorii pe AC de încărcarea bateriei din AC și nu preia energia istorică a casei. Registrul de export nu este folosit. Pierderile nu sunt măsurate; folosește contorul fizic pentru decontare.
+- Contor virtual de import AC (estimat) în panou și HA Energy. Pornește la zero, persistă per invertor, separă consumatorii pe AC de încărcarea acumulatorului din AC și nu preia energia istorică a casei. Registrul de export nu este folosit. Pierderile nu sunt măsurate; folosește contorul fizic pentru decontare.
 - Panoul pornește în **R**; comutator temporar **R/W** după autorizarea `read_only: false`. Nu modifică permisiunile MQTT sau plafoanele de curent. Fără modificări la configurările existente.
 - **Export + import CSV** cu cinci coloane LCD și metadate dată, tip/model, APP și BootApp. Previzualizare fără scriere, verificare model/versiuni, confirmare pe rând, verificarea valorii inițiale și recitire după comandă. Nu se importă praguri de protecție, RTC, BMS sau operații de service.
 - [Utilizare și limite de măsurare](PANEL.md). Teste pe registre/USB simulate, broker MQTT și panou în browser; nu reprezintă test de scriere pe un invertor fizic.
 
 ## [3.2.0] — 2026-11-29
 
-- Panou LCD în română prin Ingress HA (butonul **Deschide interfața web**). Blocuri AC, panouri, baterie, protecții, erori și energie. Nume cu `_NN`, opțiuni cu marcajul de pe LCD, valori citite separat de cele solicitate. Fără configurare de dashboard și fără port expus în LAN.
+- Panou LCD în română prin Ingress HA (butonul **Deschide interfața web**). Blocuri AC, panouri, acumulator, protecții, erori și energie. Nume cu `_NN`, opțiuni cu marcajul de pe LCD, valori citite separat de cele solicitate. Fără configurare de dashboard și fără port expus în LAN.
 - Selectoare MQTT și limite cu stare reală. Comenzi permise doar pentru profilul identificat, serializate, expirabile și verificate prin recitire. `read_only` implicit; plafoane pentru `_07`/`_28`/`_36` inițial zero. Service cu opt-in separat, fără egalizare pe litiu. Sincronizarea ceasului numai la cerere.
 - Decodare corectată pentru codurile active (0204–0207) și traduceri în română. Istoric P10 distinct, în ordine cronologică după RTC valid. Ștergere numai istoric, confirmare în panou, recitire a sloturilor; o citire incompletă nu valorează „zero”.
 - Corecții la scala E001, stările 2/3 ale mașinii, PF la 0 VA și confirmările Modbus fragmentate. Datele lente absente nu se completează cu praguri vechi sau nominale presupuse.
-- SOC, Vref și energia bateriei din Ah sunt identificate ca estimări. Vref este fixată per serie în datele persistente ale add-on-ului, pentru a nu rescrie artificial totalul istoric la schimbarea setărilor. Energia PV și a sarcinii rămân contoare raportate.
+- SOC, Vref și energia acumulatorului din Ah sunt identificate ca estimări. Vref este fixată per serie în datele persistente ale add-on-ului, pentru a nu rescrie artificial totalul istoric la schimbarea setărilor. Energia PV și a sarcinii rămân contoare raportate.
 - Actualizare în loc din 3.0.1, fără schimbarea slug-ului, a topologiei sau a ID-urilor vechi. Nu repară retroactiv statisticile HA deja înregistrate. [Ghidul panoului](PANEL.md).
 
 ## [3.1.0] — 2026-11-29
@@ -43,7 +50,7 @@
 
 ## [3.0.1] — 2026-05-04
 
-- Adăugat totalul de încărcare/descărcare a bateriei în kWh pentru HA Energy Dashboard, estimat din Ah și tensiunea de referință (media pragurilor, apoi tipul bateriei, apoi tensiunea nominală). Senzorii Ah sunt păstrați.
+- Adăugat totalul de încărcare/descărcare a acumulatorului în kWh pentru HA Energy Dashboard, estimat din Ah și tensiunea de referință (media pragurilor, apoi tipul acumulatorului, apoi tensiunea nominală). Senzorii Ah sunt păstrați.
 
 ## [3.0.0] — 2026-05-03
 

@@ -30,17 +30,9 @@
         <strong id="bms-status" hidden></strong>
         <small id="mode-help">Panoul pornește în modul citire.</small>
       </div>
-      <section
-        class="backup"
-        id="backup"
-        aria-label="Disponibilitate alimentare de rezervă"
-        aria-live="polite"
-      >
-        <div>
-          <p class="eyebrow">REȚEA DE REZERVĂ · AC-IN</p>
-          <strong id="backup-status">În așteptarea măsurătorilor</strong>
-        </div>
-        <div><span id="backup-readings"></span><small id="backup-duration"></small></div>
+      <section class="backup" id="backup" aria-label="Rețea de rezervă" aria-live="polite">
+        <span><strong>Rețea de rezervă:</strong> <span id="backup-readings">— V / — Hz</span></span>
+        <strong id="backup-duration" hidden></strong>
       </section>
       <nav id="tabs" aria-label="Secțiuni panou"></nav>
       <aside aria-live="polite">
@@ -52,7 +44,6 @@
         <div class="section-head">
           <p class="eyebrow">MENIU LCD</p>
           <h2 id="group"></h2>
-          <p>Valoarea citită și alegerea nouă sunt separate. Codul din paranteze este cel de pe afișaj.</p>
         </div>
         <div id="rows"></div>
       </section>
@@ -65,51 +56,36 @@
         <div class="section-head">
           <h3>Istoricul invertorului</h3>
           <p id="history-summary"></p>
-          <p>Poți șterge istoricul, nu erorile active de pe LCD. Rezultatul este verificat prin recitire.</p>
           <button id="clear" disabled>Șterge doar istoricul…</button>
           <ul id="history"></ul>
         </div>
       </section>
       <section class="sheet" id="energy" hidden>
         <div class="section-head">
-          <p class="eyebrow">ALIMENTARE DE REZERVĂ · AC-IN</p>
-          <h2>Contor virtual · import de la vecin</h2>
-          <p class="index" id="neighbor-index">Necitit</p>
+          <h2>Contor import energie AC</h2>
+          <p class="index" id="import-index">—</p>
           <p id="meter-info"></p>
-          <p>
-            Estimare pentru intrarea AC a invertorului: consumatori pe rețea + încărcare baterie din rețea.
-            Este import „de la vecin” numai cât vecinul este sursa AC-in. Pierderile pe cablu, în încărcător
-            și consumul propriu nu sunt măsurate. Pentru decontare folosește contorul fizic.
-          </p>
         </div>
         <div class="section-head">
-          <p class="eyebrow">ENERGIE</p>
-          <h2>Contoare și estimări</h2>
-          <p>
-            Invertorul raportează energia PV și a sarcinii în kWh, dar pentru baterie raportează Ah.
-            Estimările de mai jos nu sunt măsurători directe de la BMS.
-          </p>
-          <p id="conversion-help"></p>
+          <h3>Contoare</h3>
           <dl id="counters"></dl>
+          <details>
+            <summary>Detalii de conversie Ah → kWh</summary>
+            <p id="conversion-help"></p>
+            <dl id="conversion-values"></dl>
+          </details>
         </div>
       </section>
       <section class="sheet" id="transfer" hidden>
         <div class="section-head">
           <p class="eyebrow">COPIE LOCALĂ · CSV</p>
           <h2>Export și import setări</h2>
-          <p>
-            Exportă meniurile, valorile citite și opțiunile LCD, împreună cu data, modelul, firmware-ul APP și
-            BootApp. Pentru restaurare, modifică doar coloana de valoare. Un câmp gol înseamnă „necitit”, nu
-            zero.
-          </p>
+          <p>CSV UTF-8 · separator ; · câmp gol = necitit</p>
           <button id="csv-export" disabled>Descarcă setările CSV</button>
         </div>
         <div class="section-head">
           <h3>Previzualizare import</h3>
-          <p>
-            Deschiderea unui fișier nu scrie nimic. Compară diferențele și, în R/W, aplică individual
-            meniurile permise.
-          </p>
+          <p>Previzualizarea nu scrie. Aplicarea se confirmă pe rând.</p>
           <label>Fișier CSV <input id="csv-file" type="file" accept=".csv,text/csv" /></label>
           <p id="csv-state" aria-live="polite"></p>
           <div id="csv-plan"></div>

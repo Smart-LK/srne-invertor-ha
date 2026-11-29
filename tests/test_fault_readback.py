@@ -260,7 +260,7 @@ class MenuAndLCDTests(unittest.TestCase):
             self.assertEqual(state["bms_link"], "unknown")
             self.assertEqual(
                 (state["battery_voltage_label"], state["battery_soc_label"]),
-                ("Tensiune baterie", "SOC baterie"),
+                ("Tensiune acumulator", "SOC acumulator"),
             )
         self.assertEqual(provenance(None, None, [58, 0xFFFF, 0, 0])["bms_link"], "lost")
         self.assertIn("LCD 58", provenance(1, 7, [58, 0, 0, 0])["bms_loop_status"])

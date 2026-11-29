@@ -25,14 +25,14 @@ class PanelTests(unittest.TestCase):
         groups = panel.catalog(cfg)
         numbers = [row["number"] for rows in groups.values() for row in rows]
         self.assertEqual(len(numbers), len(set(numbers)))
-        self.assertEqual(set(numbers), {s.number for s in (*panel.SETTINGS, *panel.CURRENT_LIMITS)} | panel.READOUTS.keys())
+        self.assertEqual(set(numbers), {s.number for s in (*panel.SETTINGS, *panel.CURRENT_LIMITS)} | {s.number for s in panel.LCD_PARAMETERS} | {"39"})
         publisher = Mock()
         app.publish_discovery(publisher, cfg, PROFILE)
         configs = {c.args[0]: json.loads(c.args[1]) for c in publisher.publish.call_args_list}
         self.assertEqual(len(configs), len({c["unique_id"] for c in configs.values()}))
         for s in panel.SETTINGS:
             conf = configs[f"ha/select/srne_panel_{s.command}/config"]
-            self.assertTrue(conf["name"].endswith("_" + s.number))
+            self.assertTrue(conf["name"].startswith(s.number + "_"))
             self.assertEqual(conf["options"], list(s.options.values()))
             self.assertFalse(conf["optimistic"] or conf["retain"])
             self.assertEqual(conf["command_topic"], f"test/site/cmd/{s.command}")
@@ -41,7 +41,7 @@ class PanelTests(unittest.TestCase):
             for word, label in s.options.items():
                 self.assertEqual(app.command_value(s.command, label, cfg), word)
         self.assertEqual(panel.BY_COMMAND["chg_source"].options[3], "Numai panouri (OSO)")
-        for key in ("battery_charge_total_kwh", "battery_discharge_total_kwh", "neighbor_import_total_kwh", "battery_v_ref_v"):
+        for key in ("battery_charge_total_kwh", "battery_discharge_total_kwh", "battery_v_ref_v"):
             self.assertIn("estimat", configs[f"ha/sensor/srne_{key}/config"]["name"].lower())
         self.assertNotIn("estimat", configs["ha/sensor/srne_pv_energy_total_kwh/config"]["name"].lower())
         self.assertTrue(all(c["device"]["identifiers"] == ["srne_TEST"] for c in configs.values()))
@@ -130,7 +130,7 @@ class PanelTests(unittest.TestCase):
     def test_unknown_codes_and_complete_history_ordered_by_valid_rtc(self):
         state = panel.active_faults([1, 14, 121, 0])
         self.assertTrue(state["fault_active"])
-        self.assertIn("01: Baterie: alarmă de subtensiune", state["active_faults_text"])
+        self.assertIn("01: Acumulator: alarmă de subtensiune", state["active_faults_text"])
         self.assertIn("14: Suprasarcină", state["active_faults_text"])
         self.assertIn("121: Cod nedocumentat", state["active_faults_text"])
         self.assertFalse(panel.active_faults([0] * 4)["fault_active"])
@@ -251,7 +251,7 @@ class IngressTests(unittest.TestCase):
                 self.assertEqual(self.request("GET", route)[0], 200)
             self.bridge.publish({"panel": {"01": "Prioritate rețea (UTI)"}}, PROFILE)
             status, response = self.request("GET", "/api/panel")
-            snapshot = json.loads(response); self.assertFalse(snapshot["writable"]); self.assertIn("Baterie", snapshot["menu"])
+            snapshot = json.loads(response); self.assertFalse(snapshot["writable"]); self.assertIn("Acumulator", snapshot["menu"])
             self.assertTrue(snapshot["can_unlock"])
             self.assertEqual(self.request("POST", "/api/command", cmd, **headers)[0], 409)
             status, reply = self.request("POST", "/api/edit", {"write": True}, **headers)

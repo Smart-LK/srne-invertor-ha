@@ -32,7 +32,7 @@ class Channel:
             or not 15 <= self.used_v <= 40
             or not isinstance(self.method, str)
         ):
-            raise ValueError("index baterie nevalid")
+            raise ValueError("index acumulator nevalid")
 
 
 class BatteryEnergy:
@@ -66,7 +66,7 @@ class BatteryEnergy:
             or set(channels) - set(self.keys)
             or saved.get("version") != 1
         ):
-            raise ValueError("format index baterie necunoscut")
+            raise ValueError("format index acumulator necunoscut")
         self.channels = {k: Channel(**v) for k, v in channels.items()}
 
     def apply(self, data, *, now=None, mode="interval", max_gap=65):
@@ -103,12 +103,12 @@ class BatteryEnergy:
                     save_index(path, values)
                 self.reference = reference
                 _LOGGER.info(
-                    "Estimare energie baterie: Vref de rezervă %.2f V, conversie %s.", reference, mode
+                    "Estimare energie acumulator: Vref de rezervă %.2f V, conversie %s.", reference, mode
                 )
             self.update(data, now, mode, max_gap)
         except (OSError, KeyError, ValueError, TypeError, OverflowError) as exc:
             _LOGGER.error(
-                "Estimări kWh baterie suspendate: %s. Verifică datele/backup-ul și repornește add-on-ul.", exc
+                "Estimări kWh acumulator suspendate: %s. Verifică datele/backup-ul și repornește add-on-ul.", exc
             )
             self.blocked = True
 

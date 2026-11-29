@@ -13,9 +13,9 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 
 | Adresa | Descriere | Scala | Nota |
 |--------|-----------|-------|------|
-| 0x0100 | SOC baterie | % | BMS prin invertor în buclă închisă; estimat de invertor când E215 = 0. |
-| 0x0101 | Tensiune baterie | x0.1 V | BMS prin invertor în buclă închisă; tensiune din invertor fără buclă.
-| 0x0102 | Curent baterie | signed x0.1 A | neg=incarcare |
+| 0x0100 | SOC acumulator | % | BMS prin invertor în buclă închisă; estimat de invertor când E215 = 0. |
+| 0x0101 | Tensiune acumulator | x0.1 V | BMS prin invertor în buclă închisă; tensiune din invertor fără buclă. |
+| 0x0102 | Curent acumulator | semnat, ×0,1 A | negativ = încărcare |
 | 0x0107 | Tensiune PV1 | x0.1 V | |
 | 0x0108 | Curent PV1 | x0.1 A | |
 | 0x0109 | Putere PV1 | W | |
@@ -29,7 +29,7 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 
 | Adresa | Descriere | Scala |
 |--------|-----------|-------|
-| 0x0210 | **MachineState v1.96** | 5=Inverter operation |
+| 0x0210 | **MachineState v1.96** | 4 = rețea (bypass), 5 = invertor, 6/7 = transfer spre rețea / spre invertor |
 | 0x0213 | Tensiune retea | x0.1 V |
 | 0x0215 | Frecventa retea | x0.01 Hz |
 | 0x0216 | Tensiune AC out | x0.1 V |
@@ -37,7 +37,7 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 | 0x0219 | Curent AC out | x0.1 A |
 | 0x021B | Putere activa AC | W |
 | 0x021C | Putere aparenta AC | VA |
-| 0x021E | Curent incarcare retea | x0.1 A |
+| 0x021E | Curent de încărcare din rețea, pe partea acumulatorului | x0.1 A |
 | 0x021F | Sarcina % | % |
 
 **0x0204 x 31 — Format vechi firmware (singura sursa pentru temperaturi!):**
@@ -69,7 +69,7 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 | F01C-F022 | **Load energy 7 days** | x0.1 kWh/zi | |
 | F04A | Inv work total | h | total_increasing |
 
-**Contor AC-in (din 3.3.0):** în plus față de scanarea de bază, pe profilul recunoscut se încearcă totalurile de protocol F046–F049 (Ah din rețea, kWh pentru consumatori din rețea). F03C/F03D + RTC constituie alternativa zilnică la inițializare. F032–F033 sunt **export**, nu import. [Calcul, persistență și verificare cu contorul fizic](PANEL.md#contorul-ac-in-de-la-vecin).
+**Contor AC-in (din 3.3.0):** în plus față de scanarea de bază, pe profilul recunoscut se încearcă totalurile de protocol F046–F049 (Ah din rețea, kWh pentru consumatori din rețea). F03C/F03D + RTC constituie alternativa zilnică la inițializare. F032–F033 sunt **export**, nu import. [Calcul, persistență și verificare cu contorul fizic](PANEL.md#contor-import-energie-ac).
 
 ### P10 — Fault Records (F800-F9F0)
 
@@ -82,12 +82,16 @@ Citite după primul eșantion, periodic (intervalul lent), la schimbarea alarmel
 
 | Rol | Entitate | Sursă | HA |
 |---|---|---|---|
-| Import AC din rezerva vecinului | Import AC-in de la vecin **(estimat)** (`neighbor_import_total_kwh`) | Diferențe kWh consumatori din AC-in + diferențe Ah încărcare din AC-in × V medie (sau Vref) / 1000 | `energy`, `total_increasing` |
+| Consum din rețea | **Import energie AC** (`neighbor_import_total_kwh`) | Diferențe kWh consumatori din AC-in + diferențe Ah încărcare din AC-in × V medie (sau Vref) / 1000 | `energy`, `total_increasing` |
 | Producție PV | Energie PV Total (`pv_energy_total_kwh`) | Contor kWh F038–F039 | `energy`, `total_increasing` |
 | Consum la ieșire | Consum Sarcina Total (`load_energy_total_kwh`) | Contor kWh F03A–F03B | `energy`, `total_increasing` |
-| Baterie încărcată | Energie încărcată în baterie **(estimată)** (`battery_charge_total_kwh`) | Creșteri F034–F035 în Ah × V medie (sau Vref) / 1000 | `energy`, `total_increasing` |
-| Baterie descărcată | Energie descărcată din baterie **(estimată)** (`battery_discharge_total_kwh`) | Creșteri F036–F037 în Ah × V medie (sau Vref) / 1000 | `energy`, `total_increasing` |
+| Încărcare acumulator | Energie încărcată în acumulator **(estimată)** (`battery_charge_total_kwh`) | Creșteri F034–F035 în Ah × V medie (sau Vref) / 1000 | `energy`, `total_increasing` |
+| Descărcare acumulator | Energie descărcată din acumulator **(estimată)** (`battery_discharge_total_kwh`) | Creșteri F036–F037 în Ah × V medie (sau Vref) / 1000 | `energy`, `total_increasing` |
 
-Entitățile pentru totalurile Ah rămân separate și nemodificate. Din 3.2.0, Vref este media primei perechi valide de praguri float/oprire descărcare, **fixată per invertor**, nu tensiunea instantanee a bateriei și nu o medie măsurată. Din 3.4.0, Vref este folosită pentru baza istorică, intervale fără eșantioane suficiente și modul `fixed`. În modul `interval` se aplică media Vbat numai la **diferențe noi de Ah**, nu la tot indexul. La timeout al blocului de totaluri nu se publică energie falsă de 0 kWh. Numele estimărilor sunt explicite la discovery; `unique_id` rămân cele din 3.0.1 pentru continuitatea automatizărilor și a statisticilor. Nu șterge istoricul pentru a actualiza aplicația. [Exemplu în cifre și limite](PANEL.md#ce-este-măsurat-și-ce-este-estimat).
+Cele cinci indexuri de mai sus sunt publicate în **kWh**. Pentru **putere instantanee**, `pv_power` și `ac_active_power` sunt **W / power / measurement**; al doilea este puterea sarcinii, **nu importul**. Nu este publicată o putere activă măsurată la intrarea AC. SOC este **% / battery / measurement**. Puterea aparentă este **VA / apparent_power / measurement**, iar factorul de putere este **P/S / power_factor / measurement**, fără unitate. Ah, VA și procentele nu sunt energie. [Criterii HA Energy](https://www.home-assistant.io/docs/energy/faq/#troubleshooting).
+
+**Sursa sarcinii AC** se citește din modul curent 0210 al acestui profil, nu se deduce din meniurile 01/06, din prezența rețelei sau din semnul curentului. În modul 5 ieșirea e pe invertor (magistrala DC: PV/acumulator); dacă PV produce și acumulatorul se încarcă, nu rezultă un import pentru sarcină. Nu se poate separa exact contribuția fiecărei surse sau calcula puterea absorbită de încărcătorul AC doar din aceste valori. La citiri lipsă sau stări ambigue sursa rămâne nedeterminată.
+
+Entitățile pentru totalurile Ah rămân separate și nemodificate. Din 3.2.0, Vref este media primei perechi valide de praguri float/oprire descărcare, **fixată per invertor**, nu tensiunea instantanee a acumulatorului și nu o medie măsurată. Din 3.4.0, Vref este folosită pentru baza istorică, intervale fără eșantioane suficiente și modul `fixed`. În modul `interval` se aplică media Vbat numai la **diferențe noi de Ah**, nu la tot indexul. La timeout al blocului de totaluri nu se publică energie falsă de 0 kWh. Entitățile existente își păstrează `unique_id` pentru continuitatea automatizărilor și a statisticilor. Nu șterge istoricul pentru a actualiza aplicația. [Exemplu în cifre și limite](PANEL.md#ce-este-măsurat-și-ce-este-estimat).
 
 Senzorul **Rezultat comandă** și starea recitită sunt confirmarea utilă în HA, nu timestamp-ul la care a fost apăsat un buton. În mod normal, schimbările se fac din **Deschide interfața web** pe pagina add-on-ului.

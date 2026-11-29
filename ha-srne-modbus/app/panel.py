@@ -7,7 +7,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
+from lcd_parameters import LCD_BY_COMMAND, LCD_PARAMETERS, ON_OFF
+
 MODEL = "HF2450S80H (Easun ISI Max II 3.6kW/24V)"
+
+
+def lcd_name(number, title):
+    return f"{number}_{title}"
 
 
 @dataclass(frozen=True)
@@ -20,9 +26,12 @@ class Setting:
 
     @property
     def name(self):
-        return f"{self.title}_{self.number}"
+        return lcd_name(self.number, self.title)
 
     def decode_command(self, payload: str) -> int:
+        # Keep the pre-3.5.0 MQTT payload accepted; LCD token and wire word are unchanged.
+        if self.command == "output_priority" and payload == "Solar, apoi baterie, apoi rețea (SBU)":
+            return 2
         for raw, label in self.options.items():
             if payload == label:
                 return raw
@@ -37,16 +46,15 @@ class Setting:
         raise ValueError(f"Opțiune necunoscută pentru meniul {self.number}")
 
 
-ON_OFF = {0: "Dezactivat (DIS)", 1: "Activat (ENA)"}
 SETTINGS = (
     Setting("01", "output_priority", "Prioritate alimentare consumatori", 0xE204, {
         0: "Prioritate solară (SOL)", 1: "Prioritate rețea (UTI)",
-        2: "Solar, apoi baterie, apoi rețea (SBU)"}),
-    Setting("02", "output_frequency", "Frecvență ieșire invertor", 0xE209, {
+        2: "Solar, apoi acumulator, apoi rețea (SBU)"}),
+    Setting("02", "output_frequency", "Frecvență de ieșire", 0xE209, {
         5000: "50 Hz (50.0)", 6000: "60 Hz (60.0)"}),
-    Setting("03", "input_range", "Interval tensiune acceptată la intrarea AC", 0xE20B, {
+    Setting("03", "input_range", "Interval de tensiune la intrarea AC", 0xE20B, {
         0: "Interval larg, electrocasnice (APL)", 1: "Interval îngust, UPS (UPS)"}),
-    Setting("06", "chg_source", "Surse pentru încărcarea bateriei", 0xE20F, {
+    Setting("06", "chg_source", "Surse de încărcare a acumulatorului", 0xE20F, {
         0: "Prioritate panouri (CSO)", 1: "Prioritate rețea (CUB)",
         2: "Panouri și rețea (SNU)", 3: "Numai panouri (OSO)"}),
     Setting("22", "power_saving", "Economie de energie la sarcină mică", 0xE20C, ON_OFF),
@@ -68,66 +76,65 @@ class CurrentLimit:
     state_key: str
     ceiling: str
 
-    def decode_command(self, payload, cfg):
+    @property
+    def name(self):
+        return lcd_name(self.number, self.title)
+
+    def decode_command(self, payload, cfg, *, manual=False):
         try:
-            value = Decimal(payload)
+            value = Decimal(payload.replace(",", "."))
         except InvalidOperation:
             raise ValueError("Curent invalid") from None
         limit = cfg[self.ceiling]
-        if not (value.is_finite() and 5 <= value <= limit and value % 5 == 0):
-            raise ValueError(f"Meniul {self.number}: scriere nepermisă (plafon {limit} A, pas 5 A)")
-        return int(value) * 10  # E20A / E205 in 0.1 A
+        if manual and not limit:
+            limit = 80  # local LCD confirmation only; zero still blocks MQTT and CSV
+        minimum, step = (0, 1) if manual else (5, 5)
+        if not (value.is_finite() and minimum <= value <= limit
+                and value == value.to_integral_value() and int(value) % step == 0):
+            raise ValueError(f"Meniul {self.number}: scriere nepermisă (plafon {limit} A, pas {step} A)")
+        return int(value) * 10  # E20A / E205 / E001 in 0.1 A
 
 
 CURRENT_LIMITS = (
-    CurrentLimit("07", "total_charge_limit", "Limită curent total de încărcare", 0xE20A,
+    CurrentLimit("07", "total_charge_limit", "Limită de curent total de încărcare", 0xE20A,
                  "max_chg_current_a", "write_limit_total_a"),
-    CurrentLimit("36", "pv_charge_limit", "Limită curent de încărcare din panouri", 0xE001,
+    CurrentLimit("36", "pv_charge_limit", "Limită de curent de încărcare din panouri", 0xE001,
                  "bat_pv_chg_max_a", "write_limit_pv_a"),
-    CurrentLimit("28", "ac_charge_limit", "Limită curent de încărcare din rețea", 0xE205,
+    CurrentLimit("28", "ac_charge_limit", "Limită de curent de încărcare din rețea", 0xE205,
                  "line_chg_limit_a", "write_limit_ac_a"),
 )
 LIMIT_BY_COMMAND = {s.command: s for s in CURRENT_LIMITS}
-PANEL_COMMANDS = set(BY_COMMAND) | set(LIMIT_BY_COMMAND) | {"clear_faults", "sync_clock"}
+PANEL_COMMANDS = set(BY_COMMAND) | set(LIMIT_BY_COMMAND) | set(LCD_BY_COMMAND) | {"clear_faults", "sync_clock"}
 
-
-# Additional corroborated menu positions, displayed without a write route.
-# Thresholds remain visible without changing the live battery/BMS profile.
-READOUTS = {
-    "04": ("Prag de transfer la rețea", "bat_switch_to_line_v", "V"),
-    "08": ("Profil baterie", "bat_type", ""),
-    "09": ("Tensiune de încărcare boost", "bat_improve_chg_volt_v", "V"),
-    "10": ("Durată încărcare boost", "bat_improve_chg_time_min", "min"),
-    "11": ("Tensiune de menținere", "bat_float_chg_volt_v", "V"),
-    "12": ("Prag oprire descărcare", "bat_over_dischg_volt_v", "V"),
-    "13": ("Întârziere oprire la descărcare", "bat_overdischg_delay_s", "s"),
-    "14": ("Prag avertizare subtensiune", "bat_under_volt_v", "V"),
-    "15": ("Tensiune minimă de descărcare", "bat_dischg_limit_volt_v", "V"),
-    "16": ("Permisiune de egalizare", "equalization_enabled", ""),
-    "17": ("Tensiune de egalizare", "bat_const_chg_volt_v", "V"),
-    "18": ("Durată de egalizare", "bat_const_chg_time_min", "min"),
-    "20": ("Interval între egalizări", "bat_equal_interval_days", "zile"),
-    "35": ("Revenire după subtensiune", "bat_over_dischg_back_volt_v", "V"),
-    "37": ("Prag revenire la încărcare boost", "bat_improve_chg_back_volt_v", "V"),
-    "38": ("Tensiune AC configurată", "output_volt_set_v", "V"),
-    "39": ("Ceasul invertorului", "rtc_datetime", ""),
-}
+RTC_TITLE = "Ceasul invertorului"
 GROUPS = {
-    "AC și consumatori": ("01", "02", "03", "04", "22", "27", "28", "38"),
+    "AC și consumatori": ("01", "02", "03", "04", "05", "22", "27", "28", "38"),
     "Panouri și surse de încărcare": ("06", "36"),
-    "Baterie": ("07", "08", "09", "10", "11", "12", "13", "14", "15", "16", "17", "18", "20", "35", "37"),
+    "Acumulator": ("07", "08", "09", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "32", "33", "35", "37"),
     "Protecții și semnalizare": ("23", "24", "25", "26", "39"),
 }
 
 
-def catalog(cfg):
+def catalog(cfg, data=None):
+    data = data or {}
+    nominal, chemistry = data.get("bat_nominal_volt_v"), data.get("bat_type_code")
     rows = {s.number: {"name": s.name, "command": s.command, "options": list(s.options.values())}
             for s in SETTINGS}
     for s in CURRENT_LIMITS:
-        rows[s.number] = {"name": f"{s.title}_{s.number}", "command": s.command, "field": s.state_key,
-                          "unit": "A", "ceiling": cfg[s.ceiling], "step": 5}
-    for nr, (title, field, unit) in READOUTS.items():
-        rows[nr] = {"name": f"{title}_{nr}", "field": field, "unit": unit}
+        rows[s.number] = {"name": s.name, "command": s.command, "field": s.state_key,
+                          "unit": "A", "min": 0, "max": cfg[s.ceiling] or 80, "step": 1}
+    for s in LCD_PARAMETERS:
+        row = {"name": lcd_name(s.number, s.title), "command": s.command, "field": s.field, "unit": s.unit}
+        if reason := s.profile_error(nominal, chemistry):
+            row["blocked"] = reason
+        if s.options:
+            row["options"] = list(s.options.values())
+            row["disabled_options"] = [label for raw, label in s.options.items()
+                                       if s.profile_error(nominal, chemistry, raw)]
+        else:
+            row.update(min=s.minimum, max=s.request_max(chemistry), step=s.step)
+        rows[s.number] = row
+    rows["39"] = {"name": lcd_name("39", RTC_TITLE), "field": "rtc_datetime"}
     return {group: [{"number": nr, **rows[nr]} for nr in numbers] for group, numbers in GROUPS.items()}
 
 
@@ -140,9 +147,9 @@ def supported_profile(info: dict) -> bool:
 # Same code space in historical records. Preserve numeric codes, including ones
 # not documented for this variant, rather than guessing another model's label.
 FAULTS = {
-    1: "Baterie: alarmă de subtensiune", 2: "Baterie: supracurent la descărcare (software)",
-    3: "Baterie deconectată", 4: "Baterie: descărcare oprită la subtensiune",
-    5: "Baterie: supracurent (hardware)", 6: "Supratensiune la încărcarea bateriei",
+    1: "Acumulator: alarmă de subtensiune", 2: "Acumulator: supracurent la descărcare (software)",
+    3: "Acumulator deconectat", 4: "Acumulator: descărcare oprită la subtensiune",
+    5: "Acumulator: supracurent (hardware)", 6: "Supratensiune la încărcarea acumulatorului",
     7: "Magistrală DC: supratensiune (hardware)", 8: "Magistrală DC: supratensiune (software)",
     9: "Panouri: supratensiune", 10: "Convertor PV: supracurent (software)",
     11: "Convertor PV: supracurent (hardware)", 12: "Lipsă rețea AC",
@@ -151,8 +158,8 @@ FAULTS = {
     19: "Convertor PV: temperatură excesivă", 20: "Invertor: temperatură excesivă",
     21: "Ventilator blocat sau defect", 22: "Eroare memorie EEPROM",
     23: "Eroare identificare model", 26: "Defect la releul de bypass",
-    30: "Capacitate baterie sub 10%", 31: "Capacitate baterie sub 5%",
-    32: "Oprire din cauza capacității reduse a bateriei",
+    30: "SOC acumulator sub 10 %", 31: "SOC acumulator sub 5 %",
+    32: "Oprire la SOC scăzut",
     58: "Invertorul raportează pierderea comunicației BMS", 59: "Alarmă minoră raportată de BMS",
     60: "Temperatură scăzută raportată de BMS", 61: "Supratemperatură raportată de BMS",
     62: "Supracurent raportat de BMS", 63: "Subtensiune raportată de BMS",
