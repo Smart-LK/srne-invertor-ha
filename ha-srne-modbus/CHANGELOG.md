@@ -1,5 +1,10 @@
 # Changelog — SRNE Invertor Modbus HA Addon
 
+## [3.6.1] — 2026-11-29
+
+- **07:** rezultatul comenzii distinge recitirea imediată a limitei E20A de valoarea citită la ultimul sondaj, afișată cu ora. Nu presupune că limita a rămas setată, nu rescrie și nu suprascrie citirea cu valoarea cerută sau cea transcrisă de pe LCD.
+- **32/33:** panoul și CSV separă legenda raportată pe LCD (32: **SLA / 485**) de codurile Modbus. 32 rămâne doar pentru citire pe acest profil; nu se mai oferă sau acceptă o scriere E215 bazată pe opțiunile generice DIS/485/CAN. La 33 rămâne vizibil codul citit independent. Grafiile incerte de pe afișaj nu devin comenzi. [Observații în teren și comparația cu PC-ul](REGISTRE-SMX-II.md).
+
 ## [3.6.0] — 2026-11-29
 
 - **LCD 32/33:** citiri FC03 independente în blocurile scurte SMX-II (`E214 × 2`, respectiv `E21B × 1`); dacă 32 rămâne neclar se încearcă doar `E215 × 1`. În loc de „Necitit” generic, panoul distinge lipsa datelor de o excepție sau un cuvânt necunoscut și arată ce s-a citit. Nu deduce 485 din protocolul 07 și nu modifică setările BMS. [Surse și verificare doar prin citire](REGISTRE-SMX-II.md).

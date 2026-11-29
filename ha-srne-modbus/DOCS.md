@@ -30,11 +30,11 @@ Pentru ajutor sunt suficiente: calea USB aleasă, versiunea add-on-ului, 20–30
 
 ## 2. Actualizare în loc sau instalare nouă
 
-Folosește magazinul HAOS, **nu** copii în `/addons`. URL: `https://github.com/Smart-LK/srne-invertor-ha`. Dacă ai deja acest repo, reîncarcă magazinul / caută actualizări și alege **Actualizare la 3.6.0** cu backup. Nu schimba URL-ul depozitului sau calea USB care funcționează. Slug-ul rămâne `srne_invertor`; nu schimba prefixele existente. Pentru instalare nouă: **Magazin → ⋮ → Depozite → adaugă URL → SRNE Invertor Modbus → Instalează**.
+Folosește magazinul HAOS, **nu** copii în `/addons`. URL: `https://github.com/Smart-LK/srne-invertor-ha`. Dacă ai deja acest repo, reîncarcă magazinul / caută actualizări și alege **Actualizare la 3.6.1** cu backup. Nu schimba URL-ul depozitului sau calea USB care funcționează. Slug-ul rămâne `srne_invertor`; nu schimba prefixele existente. Pentru instalare nouă: **Magazin → ⋮ → Depozite → adaugă URL → SRNE Invertor Modbus → Instalează**.
 
 **Important:** 3.0.1 a conținut credențiale MQTT implicite publice. Dacă le-ai folosit, schimbă parola la sursă (contul folosit de Mosquitto) și în toți clienții care folosesc acel cont. Actualizarea codului **nu** schimbă parola brokerului sau opțiunile deja salvate. Folosește propriul cont MQTT; nu lăsa credențialele în repo sau jurnale.
 
-| Opțiune (3.6.0) | Alegere pentru prima probă |
+| Opțiune (3.6.1) | Alegere pentru prima probă |
 |---|---|
 | `serial_port` | Calea reală identificată la pasul 1; obligatorie la o instalare nouă. |
 | `baud_rate`, `modbus_address` | `9600`, `1`. `modbus_address` este slave ID și păstrează numele din 3.0.1. 8 biți, fără paritate, 1 stop. |
@@ -125,6 +125,8 @@ Punctul și virgula zecimală sunt acceptate; nu se rotunjește la pasul cel mai
 - `applied` = ACK valid **și** FC03 exact cât s-a cerut. `already_set` = pre-citirea era deja egală; niciun FC06.
 - `refused` = excepție explicită a aparatului; `unchanged` / `adjusted` = ACK dar valoarea a rămas aceeași / a fost recitită alta. `unverified` = nu se poate confirma (ACK invalid/absent, recitire indisponibilă sau pierdere serială). După aceste rezultate, acel meniu nu mai primește scrieri **MQTT** în fereastra curentă; celelalte nu se blochează. Nu redeschide R/W automat ca să forțezi o valoare.
 - `blocked` / `stale` = interdicție sau precondiție invalidată, fără scriere. `null` înseamnă că nu există acea observație, nu zero. Pentru respingere înainte de admitere, anulare în coadă, RTC și istoric, urmărește `command_result`. Mesajele retained nu se execută. Nici absența unui eveniment, nici acceptarea publicării de către broker nu confirmă o scriere.
+
+**La 07**, `applied` în `setting_result` înseamnă că E20A a corespuns cererii la recitirea imediată, nu că limita persistă. Pentru limita de la sondajul curent folosește `max_chg_current_a` și `timestamp` din `<prefix>/state`; nu repeta automat o comandă pentru a contracara o limită de încărcare.
 
 **Migrare din 3.5.0:** implicit sunt listate `01, 02, 03, 06, 07, 22–28, 36, 39` (39 = `sync_clock`). Se păstrează topicurile/ID-urile vechi. Pentru 07, 28 și 36 rămâne obligatoriu plafonul de curent nenul și pasul de 5 A la MQTT. Cele șapte setări noi nu sunt autorizate automat. **Ștergerea prin MQTT** necesită adăugarea explicită a `clear_faults` (nu necesită service); din Ingress nu este nevoie de această opțiune. Pentru vechile operații de service trebuie atât `allow_service_commands: true`, cât și numele exact în listă. Pentru operare normală lasă-le blocate. O listă goală nu permite nicio scriere MQTT, nici prin aliasurile vechi. Nu există topic pentru registre brute, profil 08, protecțiile acumulatorului, egalizare din meniurile 16–20 sau configurația BMS 32/33.
 

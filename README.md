@@ -12,7 +12,7 @@ HAOS pe Dell Wyse (master) ── USB-A ↔ USB-B ── invertor (slave Modbus)
 
 > ⚠️ **Portul RS485 WiFi / SmartESS al invertorului rămâne GOL.** Nu pune un al doilea master pe magistrala de monitorizare. Lasă legătura funcțională invertor ↔ JBD pe **SRNE**; Pylontech nu funcționează în configurația testată. Citirea și editarea pragurilor nu schimbă protocolul BMS.
 
-## Panou invertor · 3.6.0
+## Panou invertor · 3.6.1
 
 **Deschide interfața web** pe pagina add-on-ului. În fila cu **R/W** poți edita, de exemplu, `07_Limită de curent total de încărcare`, `08_Profil acumulator` sau `11_Tensiune de menținere`. Confirmi un singur meniu; panoul recitește registrul. Dacă invertorul păstrează valoarea veche, vezi **cerut / recitit**, nu o confirmare falsă. Nu trebuie să întrerupi bucla BMS.
 

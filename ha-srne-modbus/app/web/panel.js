@@ -82,6 +82,21 @@ function showTab(name) {
       r.diagnostic.append(el("summary", "Detalii citire FC03"), r.trace);
       label.append(r.diagnostic);
     }
+    if (item.lcd_legend || item.options) {
+      const legend = el("details");
+      if (item.lcd_legend) {
+        legend.append(el("summary", "Opțiuni raportate pe LCD"), el("p", item.lcd_legend));
+      } else {
+        const list = el("ul");
+        for (const opt of item.options) list.append(el("li", opt));
+        legend.append(el("summary", "Vezi opțiunile LCD"), list);
+      }
+      label.append(legend);
+    }
+    if (item.number === "07") {
+      r.pollTime = el("small", null, "note");
+      label.append(r.pollTime);
+    }
     if (item.command) {
       const controls = el("div", null, "row-controls"),
         button = el("button", "Aplică…");
@@ -94,12 +109,6 @@ function showTab(name) {
           option.disabled = item.disabled_options?.includes(opt) || false;
           input.append(option);
         }
-        // The LCD legend is browsable even in the default read-only mode.
-        const legend = el("details"),
-          list = el("ul");
-        for (const opt of item.options) list.append(el("li", opt));
-        legend.append(el("summary", "Vezi opțiunile LCD"), list);
-        label.append(legend);
       } else {
         input = el("input");
         if (item.step < 1) {
@@ -126,7 +135,7 @@ function showTab(name) {
           `Modifici ${item.name}?\n${current.textContent} → ${input.value} ${item.unit || ""}` +
             (item.number === "08"
               ? "\nSchimbarea profilului poate modifica pragurile acumulatorului."
-              : ["32", "33"].includes(item.number)
+              : item.number === "33"
                 ? "\nSchimbarea poate întrerupe comunicația BMS."
                 : ""),
         );
@@ -149,6 +158,14 @@ function updateRow(r) {
   const unknown = d.panel_unknown?.[item.number];
   current.textContent =
     value == null && unknown != null ? `Cod necunoscut: ${unknown}` : fmt(value, item.unit);
+  if (r.pollTime) {
+    // timestamp is the start of this poll. It may still PRECEDE the receipt
+    // while the post-command poll is in flight; never infer a rollback here.
+    r.pollTime.textContent =
+      value != null && d.timestamp
+        ? `Limita E20A · sondaj ${d.timestamp.slice(0, 19).replace("T", " ")} · nu este curentul instantaneu.`
+        : "";
+  }
   if (r.diagnostic) {
     const read = d.bms_reads?.[item.number];
     r.trace.textContent = read?.trace || "";
@@ -162,6 +179,7 @@ function updateRow(r) {
             ? "Profil neidentificat sau nesuportat"
             : "În așteptarea citirii");
   }
+  if (item.number === "32" && value != null) current.textContent = `E215 · ${value}`;
   if (item.number === "33" && Number.isInteger(value))
     current.textContent = `Cod ${String(value).padStart(2, "0")}${d.bms_protocol_name && !d.bms_protocol_name.startsWith("protocol ") ? " · " + d.bms_protocol_name : ""}`;
   if (r.sync) r.sync.disabled = !snapshot.writable || value == null;

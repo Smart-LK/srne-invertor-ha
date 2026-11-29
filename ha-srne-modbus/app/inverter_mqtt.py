@@ -925,6 +925,8 @@ def change_setting(mb, setting, target, permitted, expected=None, chemistry=None
     compared_at = "previzualizare" if source == "csv" else "ultima citire"
     reg = setting.register
     display = setting.display
+    if isinstance(setting, LCDParameter) and setting.read_only:
+        return SettingResult("blocked", f"Meniu {setting.number}: numai citire pe acest profil; nu am scris.")
     if isinstance(setting, LCDParameter) and setting.needs_pack:
         model = mb.read_registers(*BLOCKS["battery_model"])
         nominal, kind = model[3:5] if model and len(model) == 5 else (None, None)
@@ -947,8 +949,9 @@ def change_setting(mb, setting, target, permitted, expected=None, chemistry=None
     exception = mb.last_write_exception if not ack else None
     observed = read_setting(mb, reg)  # also after missing ACK: the write may have taken effect
     if ack and observed == target:
-        return SettingResult("applied", f"Meniu {setting.number}: verificat prin recitire — {display(target)}.",
-                             current, observed, True)
+        message = (f"Meniu 07: {display(observed)} la recitirea imediată E20A; păstrarea limitei nu este confirmată."
+                   if setting.number == "07" else f"Meniu {setting.number}: verificat prin recitire — {display(observed)}.")
+        return SettingResult("applied", message, current, observed, True)
     if observed is None or _is_unset(observed):
         actual = "necunoscută"
     elif setting.physical(observed) is not None:
@@ -1411,7 +1414,7 @@ def main():
     cfg = load_config()
     logging.basicConfig(level=cfg["log_level"], stream=sys.stdout,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    logging.info("SRNE Invertor Modbus v3.6.0 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
+    logging.info("SRNE Invertor Modbus v3.6.1 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
                  cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], cfg["read_only"], cfg["write_lock"], cfg["mqtt_topic_prefix"])
     mb = ModbusRTU(cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], read_only=cfg["write_lock"], write_guard=deny_write)
     bridge = MqttBridge(cfg)

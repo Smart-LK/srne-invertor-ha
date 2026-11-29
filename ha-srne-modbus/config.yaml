@@ -1,6 +1,6 @@
 name: "SRNE Invertor Modbus"
 description: "Easun/SRNE HF2450S80H: USB-B Modbus RTU → MQTT Discovery. Doar citire implicit."
-version: "3.6.0"
+version: "3.6.1"
 # Păstrăm slug-ul din 3.0.1 pentru actualizare în loc, inclusiv opțiunile salvate.
 slug: srne_invertor
 url: https://github.com/Smart-LK/srne-invertor-ha
