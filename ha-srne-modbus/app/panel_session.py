@@ -1,5 +1,6 @@
-"""Transient permissions and CSV plans for the HA Ingress panel only."""
+"""Transient R/W window shared with opted-in MQTT and tab-authenticated Ingress CSV plans."""
 
+import math
 import secrets
 import time
 from threading import RLock
@@ -19,6 +20,10 @@ class PanelSession:
         with self.lock:
             self.lease, self.until, self.plan = None, 0, None
 
+    def active_lease(self):
+        with self.lock:
+            return self.lease if self.until > time.monotonic() else None
+
     def seconds(self, token):
         with self.lock:
             if (
@@ -27,21 +32,20 @@ class PanelSession:
                 and token.isascii()
                 and secrets.compare_digest(self.lease, token)
             ):
-                return max(0, int(self.until - time.monotonic()))
+                return max(0, math.ceil(self.until - time.monotonic()))
             return 0
 
-    def set_mode(self, write, token, allowed):
+    def set_mode(self, write, allowed):
         with self.lock:
             if write:
                 if not allowed():
                     raise RuntimeError(
-                        "R/W blocat: autorizează read_only: false în Configurare, repornește add-on-ul și verifică USB/MQTT/profilul."
+                        "R/W blocat: verifică blocarea strictă, profilul și legăturile USB/MQTT."
                     )
                 self.lease = secrets.token_urlsafe(32)
                 self.until = time.monotonic() + EDIT_SECONDS
-                return {"token": self.lease, "message": "R/W activ pentru acest panou, cel mult 5 minute."}
-            if self.seconds(token):
-                self.lease, self.until = None, 0
+                return {"token": self.lease, "message": "R/W activ pentru cel mult 5 minute."}
+            self.lease, self.until = None, 0  # an explicit OFF always disarms (including MQTT)
             return {"message": "Panou în modul citire."}
 
     @staticmethod

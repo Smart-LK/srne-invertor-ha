@@ -82,7 +82,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             if self.path == "/api/edit":
                 if type(obj.get("write")) is not bool:
                     raise ValueError("Alege R sau R/W.")
-                return self.respond(200, bridge.panel.set_mode(obj["write"], lease, bridge.writable))
+                return self.respond(200, bridge.set_access(obj["write"]))
             if self.path == "/api/import-preview":
                 return self.respond(200, bridge.panel.preview(obj.get("csv"), bridge.fresh_sample(), bridge.cfg, bridge.generation))
             if self.path == "/api/import-row":

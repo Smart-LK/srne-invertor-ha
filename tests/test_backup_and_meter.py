@@ -265,7 +265,7 @@ class CsvTests(unittest.TestCase):
             return b.panel.preview(text, b.fresh_sample(), CFG, b.generation)["preview"]
 
         old, current = preview(), preview()
-        token = b.panel.set_mode(True, None, b.writable)["token"]
+        token = b.set_access(True)["token"]
         with self.assertRaises(RuntimeError):
             b.panel.apply_row(b, token, old, "06")
         with patch("panel_session.time.monotonic", return_value=b.panel.plan[1] + 1):
@@ -289,7 +289,7 @@ class CsvTests(unittest.TestCase):
         self.assertFalse(b.snapshot()["writable"])
         with self.assertRaises(RuntimeError):
             apply(None)
-        token = b.panel.set_mode(True, None, b.writable)["token"]
+        token = b.set_access(True)["token"]
         self.assertFalse(b.snapshot("wrong-token")["writable"])
         self.assertTrue(b.snapshot(token)["writable"])
         apply(token)
@@ -302,10 +302,10 @@ class CsvTests(unittest.TestCase):
         app.perform_command(mb, b, req, None)
         mb.write_register.assert_not_called()
         self.assertIn("după previzualizare", b.last_result)
-        b.panel.set_mode(False, token, b.writable)
+        b.set_access(False)
         self.assertFalse(b.permits(req))
-        self.assertTrue(b.writable())  # web switch never changes the MQTT global config
-        token = b.panel.set_mode(True, None, b.writable)["token"]
+        with self.assertRaises(RuntimeError): b.submit("chg_source", "1")  # OFF closes MQTT too
+        token = b.set_access(True)["token"]
         b.submit_panel("chg_source", "0", token)
         req = b.wait_command(0)
         with patch("panel_session.time.monotonic", return_value=b.panel.until + 1):
@@ -315,10 +315,11 @@ class CsvTests(unittest.TestCase):
         self.assertFalse(b.permits(req))
         self.assertIsNone(b.panel.plan)
         with self.assertRaises(RuntimeError):
-            b.panel.set_mode(True, None, b.writable)
+            b.set_access(True)
         ro = make_bridge(app.DEFAULTS)
         with self.assertRaises(RuntimeError):
-            ro.panel.set_mode(True, None, ro.writable)
+            ro.set_access(True, mqtt_request=True)
+        self.assertTrue(ro.snapshot(ro.set_access(True)["token"])["writable"])
 
 
 if __name__ == "__main__":

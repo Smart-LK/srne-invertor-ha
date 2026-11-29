@@ -182,14 +182,14 @@ class PanelTests(unittest.TestCase):
         with patch.object(app.mqtt, "Client"):
             bridge = app.MqttBridge(app.DEFAULTS | {"read_only": False})
         bridge.client.is_connected.return_value = True
-        bridge.publish({}, PROFILE); bridge.submit("chg_source", "1")
+        bridge.publish({}, PROFILE); bridge.set_access(True); bridge.submit("chg_source", "1")
         with self.assertRaises(RuntimeError):
             bridge.submit("chg_source", "2")
         request = bridge.wait_command(0)
         bridge.submit("chg_source", "0")
         bridge.on_disconnect(bridge.client, None, {}, 128, None)
         self.assertIsNone(bridge.wait_command(0)); self.assertFalse(bridge.permits(request))
-        bridge.publish({}, PROFILE); self.assertFalse(bridge.permits(request))
+        bridge.publish({}, PROFILE); bridge.set_access(True); self.assertFalse(bridge.permits(request))
         with self.assertRaises(ValueError):
             bridge.submit("chg_source", "junk")
         self.assertFalse(bridge.permits(app.Request("chg_source", 1, bridge.generation, time.monotonic() - 1)))

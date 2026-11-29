@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
+from meter_math import VoltageInterval, observed_vbat, plausible_delta, save_index
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -31,7 +33,7 @@ def plausible_step(old, new, elapsed):
     # Generous sanity envelope (200 Ah/h and 20 kW on this 24 V/3.6 kW model,
     # plus two counter ticks of rounding). NOT a write limit or an estimate of use.
     # A momentary zero followed by a lifetime total must not add years of energy.
-    return all(0 <= n - o <= 2 + 200 * max(0, seconds) / 3600 for o, n, seconds in zip(old, new, elapsed))
+    return all(plausible_delta(o, n, seconds) for o, n, seconds in zip(old, new, elapsed))
 
 
 @dataclass(frozen=True)
@@ -48,6 +50,9 @@ class Index:
     load_at: float
     sum_ah: int
     sum_load: int
+    charge_wh: float
+    used_v: float
+    method: str
 
     def __post_init__(self):
         if self.source not in ("total", "daily") or not 15 <= self.vref <= 40:
@@ -59,6 +64,13 @@ class Index:
             for n in (self.sum_ah, self.sum_load, self.last_ah, self.last_load)
         ):
             raise ValueError("index nevalid")
+        if (
+            not math.isfinite(self.charge_wh)
+            or self.charge_wh < 0
+            or not 15 <= self.used_v <= 40
+            or not isinstance(self.method, str)
+        ):
+            raise ValueError("conversie Ah/kWh nevalidă")
         datetime.fromisoformat(self.since)
         if self.source == "daily":
             date.fromisoformat(self.day)
@@ -71,15 +83,34 @@ class GridImportMeter:
 
     def load(self, sn, path):
         self.serial, self.index, self.candidate, self.error = sn, None, None, None
+        self.voltage = VoltageInterval()
         try:
-            self.index = Index(**json.loads(path.read_text(encoding="utf-8")))
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            # Migrate ONLY a complete v3.3 file. Price its historical Ah exactly
+            # once with its own saved Vref; keep the same HA statistic and origin.
+            if not isinstance(saved, dict):
+                raise ValueError("format index AC-in nevalid")
+            if "version" in saved:
+                if saved.pop("version") != 2:
+                    raise ValueError("versiune index AC-in necunoscută")
+            elif set(saved) == set(Index.__dataclass_fields__) - {"charge_wh", "used_v", "method"}:
+                if type(saved["sum_ah"]) is not int or not 15 <= saved["vref"] <= 40:
+                    raise ValueError("index 3.3 nevalid")
+                saved.update(
+                    charge_wh=saved["sum_ah"] * saved["vref"],
+                    used_v=saved["vref"],
+                    method="Istoric 3.3 la Vref",
+                )
+            else:
+                raise ValueError("index AC-in incomplet")
+            self.index = Index(**saved)
         except FileNotFoundError:
             pass
         except (OSError, TypeError, ValueError, OverflowError) as exc:
             self.error = "Index local nevalid; restaurează backup-ul add-on-ului."
             _LOGGER.error("Contor AC-in: %s (%s)", self.error, exc)
 
-    def apply(self, data, read_totals, *, now=None):
+    def apply(self, data, read_totals, *, now=None, mode="interval", max_gap=65):
         """Read/write local index only; read_totals is FC03 on the existing serial owner."""
         sn = data.get("serial_number")
         if not sn:
@@ -90,6 +121,7 @@ class GridImportMeter:
         if self.error:
             data["neighbor_meter_status"] = self.error
             return
+        now = time.time() if now is None else now
         current = self.index
         if current is None and data.get("battery_v_ref_v") is None:
             data["neighbor_meter_status"] = "Inițializare: aștept Vref pentru componenta de încărcare."
@@ -111,11 +143,12 @@ class GridImportMeter:
         if current is None and (counts is None or counts == (0, 0) and dated_counts is not None):
             counts, source = dated_counts, "daily"  # choose once: no source switch on a transient timeout
         if counts is None:
+            self.voltage = VoltageInterval()
             data["neighbor_meter_status"] = "Contoare AC-in necitite sau incoerente; index nemodificat."
             return
 
         ah, load = counts
-        now = time.time() if now is None else now
+        self.voltage.sample(now, observed_vbat(data), max_gap)
         status = (
             "Contoare cumulative AC-in" if source == "total" else "Diferențe din contoarele zilnice AC-in"
         )
@@ -131,8 +164,12 @@ class GridImportMeter:
                 now,
                 0,
                 0,
+                0.0,
+                data["battery_v_ref_v"],
+                "Fără increment",
             )
         elif source == "daily" and day < current.day:
+            self.voltage = VoltageInterval()
             data["neighbor_meter_status"] = "Data RTC a revenit în trecut; contor suspendat."
             return
         elif source == "daily" and day > current.day:
@@ -144,8 +181,15 @@ class GridImportMeter:
         elif plausible_step(
             (current.last_ah, current.last_load), counts, (now - current.ah_at, now - current.load_at)
         ):
+            delta = ah - current.last_ah
+            used, method = (
+                self.voltage.conversion(mode, current.vref) if delta else (current.used_v, current.method)
+            )
             new = replace(
                 current,
+                charge_wh=current.charge_wh + delta * used,
+                used_v=used,
+                method=method,
                 last_ah=ah,
                 last_load=load,
                 ah_at=now if ah != current.last_ah else current.ah_at,
@@ -164,6 +208,7 @@ class GridImportMeter:
             ):
                 if not candidate or counts != candidate[0]:
                     self.candidate = counts, now
+                self.voltage = VoltageInterval()
                 data["neighbor_meter_status"] = "Salt sau regres AC-in; aștept reconfirmare, fără increment."
                 return
             new = replace(current, last_ah=ah, last_load=load, ah_at=now, load_at=now)
@@ -171,22 +216,26 @@ class GridImportMeter:
 
         if new != current:
             try:
-                temporary = path.with_suffix(".tmp")
-                temporary.write_text(json.dumps(asdict(new)), encoding="utf-8")
-                temporary.replace(path)
+                save_index(path, {"version": 2, **asdict(new)})
             except OSError as exc:
+                self.voltage = VoltageInterval()
                 data["neighbor_meter_status"] = "Index nesalvat; verifică spațiul din /data."
                 _LOGGER.error("Contor AC-in: %s", exc)
                 return
             if current is None:
                 _LOGGER.info("Contor AC-in inițializat la 0 kWh (%s, Vref %.2f V).", status, new.vref)
             self.index = new
+        if current is None or current.last_ah != ah or current.day != new.day or self.candidate:
+            self.voltage.boundary()
         self.candidate = None
         data.update(
-            neighbor_import_total_kwh=round(new.sum_load / 10 + new.sum_ah * new.vref / 1000, 3),
+            neighbor_import_total_kwh=round(new.sum_load / 10 + new.charge_wh / 1000, 3),
             neighbor_load_kwh=new.sum_load / 10,
             neighbor_charge_ah=new.sum_ah,
             neighbor_meter_since=new.since,
             neighbor_meter_vref_v=new.vref,
+            neighbor_charge_kwh=round(new.charge_wh / 1000, 3),
+            neighbor_conversion=new.method,
+            neighbor_conversion_v=round(new.used_v, 2) if new.sum_ah else None,
             neighbor_meter_status=status,
         )

@@ -139,6 +139,13 @@ function updateRow(r) {
       : "";
 }
 
+function duration(seconds) {
+  if (seconds == null) return "durată necunoscută";
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
 function render() {
   const d = snapshot.data;
   $("access").textContent = !d.timestamp
@@ -147,15 +154,34 @@ function render() {
       ? "MQTT deconectat"
       : snapshot.writable
         ? `Panou R/W · ${Math.ceil(snapshot.edit_seconds / 60)} min`
-        : "Panou R · doar citire";
+        : snapshot.mode_on
+          ? "R/W activ în altă sesiune · fila este în R"
+          : "Panou R · doar citire";
   $("edit-mode").disabled = !snapshot.can_unlock;
   $("edit-mode").setAttribute("aria-pressed", String(snapshot.writable));
-  $("edit-mode").textContent = snapshot.writable ? "Revino la R" : "Activează R/W…";
-  $("mode-help").textContent = snapshot.read_only
-    ? "Pentru editare: Configurare → read_only: false → salvează și repornește add-on-ul."
+  $("edit-mode").textContent = snapshot.writable
+    ? "Revino la R"
+    : snapshot.mode_on
+      ? "Preia editarea R/W…"
+      : "Activează R/W…";
+  $("lock-mode").hidden = !snapshot.mode_on || snapshot.writable;
+  $("mode-help").textContent = snapshot.write_lock
+    ? "Doar FC03: blocarea strictă este activă în Configurare."
     : !snapshot.can_unlock
       ? "Editarea necesită profil identificat, USB și MQTT conectate."
-      : "R/W se aplică doar acestui panou, timp de 5 minute. Nu schimbă automatizările MQTT.";
+      : snapshot.read_only
+        ? "R/W se activează aici, pentru 5 min. Comenzile prin MQTT sunt blocate."
+        : "R/W se activează aici sau din HA. Cât este activ, sunt permise și comenzile MQTT autorizate.";
+  $("backup").dataset.state =
+    d.backup_missing === true ? "absent" : d.backup_missing === false ? "present" : "unknown";
+  $("backup-status").textContent = d.backup_status || "Disponibilitate necunoscută · fără citire recentă";
+  $("backup-readings").textContent = `Intrare: ${fmt(d.grid_voltage, "V")} · ${fmt(d.grid_frequency, "Hz")}`;
+  $("backup-duration").textContent =
+    d.backup_missing === true
+      ? `Fără rezervă de ${duration(d.backup_outage_s)} · observat din ${d.backup_outage_since?.slice(0, 19).replace("T", " ") || "—"}`
+      : d.backup_missing === false
+        ? "Prezența nu înseamnă consum din rețea."
+        : "Durată necunoscută";
   $("bms-status").textContent = d.bms_loop_status || "Stare buclă BMS necitită";
   $("bms-status").dataset.state = d.bms_link || "unknown";
   $("link").textContent =
@@ -202,10 +228,17 @@ function render() {
   $("csv-export").disabled = !(d.serial_number && d.fw_boot_version);
   for (const b of $("csv-plan").querySelectorAll("button"))
     b.disabled = !snapshot.writable || b.dataset.sent === "true";
+  $("conversion-help").textContent =
+    snapshot.energy_voltage_mode === "fixed"
+      ? "Mod fix: numai creșterile noi în Ah se convertesc la Vref."
+      : "Mod pe interval: pentru noii Ah folosim media Vbat observată (maximum 5 min) sau Vref dacă lipsesc citiri. Indexul acumulat nu se recalculează.";
   const counters = [
     ["Consumatori din AC-in de la pornirea contorului", "neighbor_load_kwh", "kWh"],
     ["Încărcare din AC-in de la pornirea contorului", "neighbor_charge_ah", "Ah"],
-    ["Vref fixă a contorului AC-in", "neighbor_meter_vref_v", "V"],
+    ["Încărcare din AC-in (estimată)", "neighbor_charge_kwh", "kWh"],
+    ["Conversie la ultimul increment de încărcare AC-in", "neighbor_conversion", ""],
+    ["Tensiune folosită la conversia AC-in", "neighbor_conversion_v", "V"],
+    ["Vref de rezervă a contorului AC-in", "neighbor_meter_vref_v", "V"],
     ["Consumatori din AC-in astăzi", "grid_load_today_kwh", "kWh"],
     ["Încărcare din AC-in astăzi", "grid_charge_today_ah", "Ah"],
     ["Energie PV totală", "pv_energy_total_kwh", "kWh"],
@@ -214,7 +247,11 @@ function render() {
     ["Descărcare totală baterie", "battery_discharge_total_ah", "Ah"],
     ["Energie încărcată (estimată)", "battery_charge_total_kwh", "kWh"],
     ["Energie descărcată (estimată)", "battery_discharge_total_kwh", "kWh"],
-    ["Tensiune de referință fixă (estimată)", "battery_v_ref_v", "V"],
+    ["Ultima conversie pentru încărcarea bateriei", "battery_charge_conversion", ""],
+    ["Tensiune folosită la încărcarea bateriei", "battery_charge_conversion_v", "V"],
+    ["Ultima conversie pentru descărcarea bateriei", "battery_discharge_conversion", ""],
+    ["Tensiune folosită la descărcarea bateriei", "battery_discharge_conversion_v", "V"],
+    ["Vref fixă de rezervă (estimată)", "battery_v_ref_v", "V"],
     ["Factor de putere (calculat P/S)", "power_factor", ""],
   ];
   $("counters").replaceChildren(
@@ -231,12 +268,14 @@ $("clear").onclick = () =>
     "1",
     "Ștergi definitiv istoricul erorilor din invertor? Alarmele active și contoarele de energie nu se șterg.",
   );
-$("edit-mode").onclick = async () => {
-  const write = !snapshot.writable;
+async function setMode(write) {
   if (
     write &&
     !window.confirm(
-      "Autorizezi editarea meniurilor din acest panou pentru 5 minute? Fiecare scriere necesită propria confirmare.",
+      "Activezi R/W pentru 5 minute? Modificarea unui meniu din panou cere o confirmare separată." +
+        (snapshot.read_only
+          ? " MQTT rămâne doar pentru citire."
+          : " Și automatizările MQTT autorizate vor putea scrie în această fereastră."),
     )
   )
     return;
@@ -248,7 +287,9 @@ $("edit-mode").onclick = async () => {
   } catch (e) {
     $("notice").textContent = e.message;
   }
-};
+}
+$("edit-mode").onclick = () => setMode(!snapshot.writable);
+$("lock-mode").onclick = () => setMode(false);
 
 $("csv-export").onclick = async () => {
   try {
@@ -348,7 +389,7 @@ async function getState() {
     snapshot = fresh;
   } catch {
     if (token !== lease) return;
-    snapshot = { ...snapshot, data: {}, writable: false, can_unlock: false, mqtt: false };
+    snapshot = { ...snapshot, data: {}, writable: false, can_unlock: false, mode_on: false, mqtt: false };
   }
   render();
 }

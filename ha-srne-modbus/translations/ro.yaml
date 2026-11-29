@@ -8,8 +8,14 @@ configuration:
   modbus_address:
     name: Adresă slave Modbus
   read_only:
-    name: Doar citire
-    description: Activ blochează toate scrierile. Dezactivarea permite comenzi MQTT și deblocarea temporară R/W în panoul web. Exportul și previzualizarea CSV nu cer scriere.
+    name: Doar citire prin MQTT
+    description: Activ implicit. Editarea manuală se deblochează din panoul web. Dezactivează numai pentru automatizări MQTT de încredere; acestea au nevoie și de fereastra R/W.
+  write_lock:
+    name: Blocare strictă a tuturor scrierilor
+    description: Când este activă, numai FC03 este permis. Nici panoul și nici MQTT nu pot deschide R/W. Utilă pentru diagnosticare.
+  energy_voltage_mode:
+    name: Tensiune pentru conversia incrementelor Ah în kWh
+    description: interval folosește media Vbat observată în timp, cu Vref la date lipsă; fixed folosește numai Vref. Afectează doar creșterile viitoare.
   allow_service_commands:
     name: Permite comenzi de service
     description: Acord suplimentar pentru pornire/oprire, ștergerea statisticilor și egalizare la plumb. Nu este necesar pentru ștergerea istoricului erorilor.

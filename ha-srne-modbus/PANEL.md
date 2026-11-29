@@ -5,11 +5,19 @@ Deschide **Setări → Aplicații → SRNE Invertor Modbus → Deschide interfa�
 ## Cum schimbi o setare
 
 1. Începe cu `read_only: true`. Compară codul și opțiunea unui meniu cu LCD-ul. Numărul după `_` **este poziția pe LCD**, nu adresa registrului. Verifică ora ultimei citiri din subsol; setările lente au propriul timestamp.
-2. Pentru o schimbare pe care chiar dorești s-o faci, verifică efectul asupra sursei AC, consumatorilor și bateriei. Alege `read_only: false`, salvează și repornește **add-on-ul**. Nu trebuie oprit sau resetat invertorul ca să activezi panoul. Lasă `allow_service_commands: false`.
-3. Panoul web începe în **R** inclusiv când scrierile sunt permise în Configurare. Apasă **Activează R/W…** și confirmă. În blocul potrivit, alege valoarea dorită → **Aplică…** → confirmă. Exemplu: **Surse pentru încărcarea bateriei_06 → Numai panouri (OSO)**. Aceasta oprește încărcarea *din rețea*; nu stabilește din ce se alimentează casa. Pentru consumatori se folosește `_01`.
+2. Pentru o schimbare pe care chiar dorești s-o faci, verifică efectul asupra sursei AC, consumatorilor și bateriei. Cu opțiunile implicite **nu modifica Configurare și nu reporni nimic**. Lasă `allow_service_commands: false`.
+3. Panoul web începe în **R** inclusiv când scrierile sunt permise în Configurare. Apasă **Activează R/W…** în dreapta sus și confirmă. Simplul comutator nu modifică nicio setare a invertorului. În blocul potrivit, alege valoarea dorită → **Aplică…** → confirmă. Exemplu: **Surse pentru încărcarea bateriei_06 → Numai panouri (OSO)**. Aceasta oprește încărcarea *din rețea*; nu stabilește din ce se alimentează casa. Pentru consumatori se folosește `_01`.
 4. Citește **Rezultat comandă** și valoarea din stânga. Pentru meniuri, add-on-ul citește registrul înaintea comenzii, verifică ecoul FC06 (adresă + valoare + CRC), apoi **recitește**. „Deja…” înseamnă citire fără scriere; „verificat prin recitire” înseamnă că valoarea cerută a și fost citită. La refuz, expirare, ACK lipsă sau valoare diferită, nu pretinde succes și nu retrimite scrierea. Nu încerca să forțezi un registru blocat. În cazul întreruperii USB în timpul unei comenzi, verifică LCD-ul sau următoarea citire înainte să decizi dacă mai e necesară.
 
-**R/W durează cel mult 5 minute**, numai pentru fila care l-a activat. **Revino la R** închide imediat editarea din acea filă (o scriere deja transmisă nu se poate anula). Reîncărcarea paginii pornește din nou în R; deconectarea USB/MQTT sau repornirea add-on-ului revocă permisiunea. Un alt panou care activează R/W îl înlocuiește pe primul. Comutatorul nu modifică opțiunile add-on-ului, invertorul sau automatizările MQTT. Cu `read_only: true` **nimeni** nu poate scrie prin add-on. Cu `false`, și comenzile MQTT permise pot fi executate indiferent de poziția comutatorului web.
+**R/W durează cel mult 5 minute.** Numai fila care l-a activat primește dreptul de editare manuală. O filă nouă sau reîncărcată rămâne în R: poate prelua explicit editarea sau poate închide fereastra pentru toți. **Revino la R** anulează comenzile încă în așteptare, nu și o scriere deja transmisă. Pierderea USB/MQTT, înlocuirea dispozitivului sau restartul add-on-ului revocă accesul; nu se reactivează la reconectare.
+
+| Configurare | Panou web (administrator HA) | Comenzi prin MQTT / automatizări |
+|---|---|---|
+| Implicit: `read_only: true`, `write_lock: false` | R la început; activezi R/W de aici | Blocate, chiar dacă ai activat R/W din panou. Senzorii și notificările funcționează. |
+| `read_only: false`, `write_lock: false` | Aceeași confirmare în filă | Permise **doar** în fereastra R/W. Se poate deschide și închide din HA cu **Mod R/W temporar**. |
+| `write_lock: true` | Numai citire (FC03) | Numai citire, indiferent de `read_only` |
+
+**La upgrade din 3.3.0:** dacă dorești o interdicție absolută ca vechiul `read_only: true`, configurează `write_lock: true`. Dacă ai deja automatizări care scriu, vezi [secvența ON → verificare → OFF](DOCS.md#compatibilitate-cu-mqtt). Nu autoriza MQTT doar pentru a folosi panoul. Plafoanele de curent și permisiunea separată pentru service nu se schimbă la activarea R/W.
 
 Scrierile necesită serie citită, **cod model 21 + APP 6.64**, date seriale recente și MQTT conectat. Identificarea modelului și citirea reușită nu garantează că firmware-ul acceptă orice scriere în orice mod de lucru. De exemplu, `0x07` înseamnă parametru doar pentru citire, `0x08` înseamnă că nu se modifică în timpul funcționării. Nici panoul, nici MQTT nu primesc adrese de registre de la utilizator. Nu există comandă de resetare la setările din fabrică.
 
@@ -74,10 +82,16 @@ Meniu LCD;Nume meniu;Valoare actuală din invertor;Explicația valorii;Opțiuni 
 | PV și consum total (kWh), încărcare/descărcare baterie (Ah) | Contoare raportate de invertor, nu conversii ale add-on-ului. |
 | **SOC și tensiune baterie** | În buclă închisă: **BMS → invertor → HA**, pentru ambele valori. Fără buclă configurată: **SOC estimat de invertor**, tensiune din invertor. Datele rămân citirile P01 0100/0101, nu procente recalculate și nu o interogare separată a JBD. |
 | **Import AC-in de la vecin (estimat)** | Numai energia pentru consumatori din AC-in + estimarea încărcării din AC-in de la inițializarea contorului. Nu este întregul consum al casei. |
-| **Energie încărcată / descărcată din baterie (estimată)** | Total Ah × Vref fixă / 1000. Vref este o **estimare**, nu tensiunea medie măsurată în timp. Exemplu: praguri 31,6 V și 24,2 V → Vref 27,9 V; 26.240 Ah ≈ 732,10 kWh. |
+| **Energie încărcată / descărcată din baterie (estimată)** | Două indexuri distincte. Baza istorică în Ah se convertește la Vref fixă; apoi se adaugă **numai diferența nouă de Ah × tensiunea de conversie / 1000**. Nu se înmulțește totalul de ieri cu tensiunea de azi. |
 | Factor de putere (calculat P/S) | W / VA din aceeași citire; fără rezultat la 0 VA. Este un raport calculat, nu un al treilea traductor. |
 
-Pentru continuitatea statisticilor, prima pereche validă de praguri (float și oprire la descărcare) este memorată **per serie**, în `/data/battery-reference-….json`, odată cu o citire validă a totalului Ah. Vref rămâne fixă inclusiv la restart: o modificare a pragului nu rescrie instantaneu valoarea tuturor kWh istorici. Păstrează datele add-on-ului în backup. Dacă lipsesc registre, nu se inventează 0 kWh. Aceasta nu repară retroactiv eventualele salturi deja înregistrate în HA în 3.0.1. Un viitor contor de energie măsurată ar trebui publicat separat, nu lipit în aceeași serie statistică.
+### Ce tensiune se folosește pentru Ah → kWh?
+
+- **`energy_voltage_mode: interval` (implicit):** pentru fiecare increment de Ah se ia media în timp a tensiunilor **0101** între citiri: două eșantioane → `(V₁ + V₂)/2`; mai multe → medie trapezoidală ponderată cu secundele dintre ele. Fereastra începe după ultimul increment al **acelui** contor, dar nu depășește ultimele **5 minute**, ca să nu cântărească o noapte întreagă fără încărcare. Încărcarea totală, descărcarea totală și încărcarea **din AC** au ferestre independente.
+- După o întrerupere, restart, contor necitit, Vbat neplauzibilă sau alarmă de legătură BMS pierdută, nu se interpolează peste lacună. Dacă la increment nu sunt cel puțin două tensiuni valide consecutive, se folosește **Vref** pentru acel increment. O pauză mai mare decât `poll_interval + 20 s` rupe fereastra. În modul **`fixed`** se folosește întotdeauna Vref. Panoul **Energie** indică metoda folosită la ultimul increment; schimbarea modului afectează numai viitorul. Dacă lipsește doar identificarea sursei, o valoare plauzibilă **0101 efectiv citită** poate servi estimării, fără a fi etichetată „BMS”.
+- **La actualizare:** dacă există deja contorul vecinului din 3.3, se păstrează data inițială, kWh pentru consumatori și componenta istorică `Ah × Vref` din fișierul lui. Pentru baterie, 3.2/3.3 salvau Vref, nu un index separat: prima citire a fiecărui total Ah devine baza la **aceeași Vref**, de exemplu `26.240 Ah × 27,9 V / 1000 ≈ 732,10 kWh`. Ulterior se păstrează Wh acumulați și ultima citire Ah per serie în `/data/battery-energy-….json`; `/data/battery-reference-….json` păstrează prima medie validă a pragurilor float/oprire. Un contor care regresează se reconfirmă înainte de a lega noua serie, fără a scădea indexul și fără a importa un salt istoric. Păstrează `/data` în backup.
+
+Metoda nu știe tensiunea exactă la care a intrat fiecare fracțiune de Ah, mai ales la curent variabil. Este o **estimare**, nu un wattmetru pe AC, nici o rescriere a statisticilor mai vechi din HA.
 
 ### Cum se afișează bucla BMS
 
@@ -94,16 +108,48 @@ Aceasta este **indicația invertorului**, nu verificarea independentă a fiecăr
 
 În **Energie** vezi indexul, momentul inițializării, sursa contoarelor și componentele în kWh și Ah. Nu este necesar R/W. Indexul pornește de la **0 la prima citire utilizabilă**, nu de la totalul istoric al invertorului. Pentru două citiri din aceeași serie:
 
-`creștere index [kWh] = creștere consumatori din AC-in [kWh] + creștere încărcare din AC-in [Ah] × Vref fixă [V] / 1000`
+`creștere index [kWh] = creștere consumatori din AC-in [kWh] + creștere încărcare din AC-in [Ah] × tensiune de conversie [V] / 1000`
 
-Exemplu: 2,0 kWh spre consumatori și 10 Ah încărcați din AC, la Vref 27,9 V, adaugă **2,279 kWh estimați**. Producția PV, descărcarea bateriei, consumul total al sarcinii și exportul F032 **nu se adună**. `230 V × A` nu este o măsurare de energie activă; curentul de încărcare 021E este pe partea bateriei.
+Exemplu: 2,0 kWh spre consumatori și 10 Ah noi din AC, la o medie de 29,4 V, adaugă **2,294 kWh estimați**. Cu Vref 27,9 V pentru aceiași Ah ar fi 2,279 kWh. Producția PV, descărcarea bateriei, consumul total al sarcinii și exportul F032 **nu se adună**. `230 V × A` nu este o măsurare de energie activă; curentul de încărcare 021E este pe partea bateriei.
 
 - Se încearcă totalurile SRNE v1.96 **F046–F047** (încărcare din rețea, Ah) și **F048–F049** (`LoadConsumLineTotal`, consumatori din rețea, 0,1 kWh), cuvânt inferior primul. Denumirea și descrierea chineză pentru F048 indică sarcina alimentată din rețea, deși observația engleză din tabelul v1.96 spune „battery side”. Verifică variația în utilizare normală (pe baterie versus pe AC-in) și compară cu contorul fizic; suportul pe acest firmware nu este demonstrat de simplul fapt că răspunde la FC03. Dacă la inițializare nu oferă o bază utilizabilă, se pot folosi **F03C/F03D** zilnice și data RTC. Panoul spune care sursă e folosită. Nu se amestecă două serii la un timeout.
 - Cu totaluri cumulative, următoarea citire validă poate acoperi perioada offline. Cu totaluri **zilnice**, la schimbarea zilei se ia o bază nouă: energia din intervalul care traversează miezul nopții sau din zilele ratate poate lipsi. Dacă RTC revine în trecut se suspendă calculul. La citiri lipsă, regres sau salt neverosimil nu se publică un zero fals sau un salt de index; o serie reinițializată se reconfirmă fără a adăuga diferența istorică.
-- Indexul, ultima bază și Vref sunt salvate per serie în `/data/ac-in-meter-….json`. Păstrează **datele add-on-ului** în backup. La restart se continuă indexul; la fișier nevalid calculul se suspendă. CSV-ul setărilor LCD nu modifică și nu restaurează contorul.
+- Indexul, ultima bază și conversia acumulată în Wh sunt salvate per serie în `/data/ac-in-meter-….json`. Păstrează **datele add-on-ului** în backup. La restart se continuă indexul; la fișier nevalid calculul se suspendă. CSV-ul setărilor LCD nu modifică și nu restaurează contorul.
 - Este import **de la vecin** numai cât alimentarea de rezervă de la vecin este singura sursă pe **AC-in**. Invertorul nu identifică proprietarul cablului. Aparatele care nu trec prin invertor, consumul propriu, pierderile de conversie și cele de pe traseu nu sunt măsurate de acest calcul. **Contorul fizic de pe proprietatea vecinului este referința pentru decontare.** Când îl ai, notează simultan ambele indexuri la începutul și la sfârșitul unui interval normal de utilizare; compară **diferențele**, nu valorile absolute.
 
 În **Setări → Tablouri de bord → Energie → Rețea electrică → Adaugă consum**, selectează **Import AC-in de la vecin (estimat)** de pe dispozitivul MQTT al invertorului (ID implicit `sensor.srne_invertor_import_vecin_estimat`, `kWh` / `energy` / `total_increasing`). Nu selecta „Consum Sarcina Total” ca import și nu aduna ulterior contorul fizic la cel virtual pentru același cablu.
+
+## Alarmă pentru rețeaua de rezervă
+
+Aceasta răspunde la **„aș avea rezervă la intrare?”**, nu la „cât am consumat?”. Folosește numai date ale sondajului curent: tensiune și frecvență **AC-in 0213/0215**, alarma activă 12 dacă este raportată și `_03` când contează intervalul APL/UPS. **Nu** se deduce din bypass, prioritate, curent de încărcare, putere la ieșire sau din creșterea contorului. O casă alimentată complet din baterie poate avea simultan o rezervă disponibilă de 230 V / 50 Hz.
+
+| Ce vezi în panou / HA | Interpretare |
+|---|---|
+| **Lipsă rețea de rezervă AC-in** (`binary_sensor.srne_invertor_lipsa_backup`) = `on` | Două citiri consecutive indică lipsă de tensiune sau intrare în afara ferestrei monitorizate. Motivul este în **Stare rețea de rezervă AC-in**. Nu dovedește că e pană în toată casa vecinului. |
+| Alarma = `off` | Intrarea e în interval, fără alarmă de lipsă. Revenirea cere tot două citiri. Nu este o probă de transfer sau de capacitate sub sarcină. |
+| `unknown` / `unavailable` | Citire lipsă/expirată/nevalidă, profil neconfirmat, deconectare sau prima citire după pornire. Nu interpreta asta ca pană sau revenire. |
+| **Durată fără rețea de rezervă** (`sensor.srne_invertor_durata_fara_backup`) | Secunde ale **episodului curent**, de la prima observație de lipsă, nu de la o oră ghicită. Se actualizează la sondaj, revine la 0 după revenire confirmată. Fără continuitate a observației durata devine necunoscută; nu se adună timpul cu USB scos/add-on oprit. |
+
+Ferestre de **monitorizare**, nu praguri scrise în invertor: sub 10 V se semnalează lipsa tensiunii; intervalul urmărit este 90–280 V în APL, 170–280 V în UPS și 47–55 Hz sau 57–65 Hz. Dacă `_03` nu e citit, în zona 90–<170 V verdictul rămâne necunoscut. Valorile imposibile, santinelele și câmpurile absente nu sunt înlocuite cu zero. Limitele sunt orientative pentru familia HF, nu o certificare a pragurilor exacte pe APP 6.64. Compară cu LCD-ul când rezerva apare/dispare în utilizarea normală.
+
+**Exemplu de notificare în HA** (nu necesită R/W). Într-o automatizare nouă, editor YAML; înlocuiește ID-ul dacă ai redenumit entitatea. Notificarea rămâne în HA; alege explicit destinația dacă preferi telefonul.
+
+```yaml
+alias: Rezerva de la vecin lipsește de 5 minute
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.srne_invertor_lipsa_backup
+    to: "on"
+    for: "00:05:00"
+actions:
+  - action: persistent_notification.create
+    data:
+      notification_id: srne_lipsa_backup
+      title: "Invertor: rezervă AC-in indisponibilă"
+      message: "Intrarea AC este absentă sau în afara intervalului de cel puțin 5 minute. Verifică starea în panou."
+```
+
+Pentru o notificare separată de **revenire**, folosește tranziția `from: "on"` → `to: "off"`, nu `unavailable` → `off`. Pentru a informa vecinul verifică motivul: măsurarea este la **intrarea ta**, nu la contorul lui.
 
 ### Surse și nivel de verificare
 

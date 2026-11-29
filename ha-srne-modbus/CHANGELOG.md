@@ -1,5 +1,13 @@
 # Changelog — SRNE Invertor Modbus HA Addon
 
+## [3.4.0] — 2026-11-29
+
+- În dreapta sus, **Activează R/W…** funcționează cu opțiunile implicite, fără restart. Revine la R după 5 minute, la deconectare sau la cerere. Activarea nu scrie nimic în invertor. Plafoanele, lista de meniuri, pre-citirea și verificarea răspunsului rămân active.
+- **Schimbare de permisiuni:** `read_only: true` blochează acum **MQTT**, nu deblocarea manuală din Ingress. Pentru interdicție absolută (numai FC03), folosește noul `write_lock: true`. Cu `read_only: false`, automatizările existente trebuie să deschidă întâi **Mod R/W temporar**, să aștepte confirmarea `on` și să închidă după rezultat. Accesul de service rămâne opt-in separat.
+- **Alarmă AC-in indisponibil** și durata episodului observat, în antet și în Home Assistant. Verifică V/Hz de intrare chiar și pe baterie, cu confirmare la două citiri. Date lipsă sau USB deconectat nu devin pană la vecin. [Exemplu de notificare](PANEL.md#alarmă-pentru-rețeaua-de-rezervă).
+- **Conversie incrementală Ah → kWh:** implicit media Vbat observată (maximum 5 minute) doar pentru diferențe noi, Vref pentru intervale insuficiente; `energy_voltage_mode: fixed` rămâne disponibil. Se păstrează componenta directă în kWh, vechiul index virtual din 3.3, baza bateriei la Vref și ID-urile din HA. Fără recalcularea istoricului, fără a include consumul total al casei. Nu este contor de decontare.
+- Verificări cu registre/USB simulate, broker MQTT și browser; nu reprezintă validare pe un invertor fizic.
+
 ## [3.3.0] — 2026-11-29
 
 - Vederea generală și MQTT indică bucla BMS. În buclă închisă configurată, atât SOC cât și tensiunea sunt etichetate **BMS prin invertor**. SOC este estimat de invertor când bucla este dezactivată. Datele neconfirmate și alarma activă 58 au stări distincte; ID-urile existente sunt păstrate.

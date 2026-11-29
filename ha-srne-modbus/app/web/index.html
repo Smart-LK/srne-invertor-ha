@@ -18,6 +18,7 @@
         <div class="status">
           <strong id="access">Se conectează…</strong><small id="link">USB-B · Modbus RTU</small>
           <button id="edit-mode" aria-pressed="false" disabled>Activează R/W…</button>
+          <button id="lock-mode" hidden>Revino la R pentru toți</button>
         </div>
       </header>
       <section id="metrics" aria-label="Măsurători și estimări"></section>
@@ -25,6 +26,18 @@
         <strong id="bms-status">Stare buclă BMS necitită</strong>
         <small id="mode-help">Panoul pornește în modul citire.</small>
       </div>
+      <section
+        class="backup"
+        id="backup"
+        aria-label="Disponibilitate alimentare de rezervă"
+        aria-live="polite"
+      >
+        <div>
+          <p class="eyebrow">REȚEA DE REZERVĂ · AC-IN</p>
+          <strong id="backup-status">În așteptarea măsurătorilor</strong>
+        </div>
+        <div><span id="backup-readings"></span><small id="backup-duration"></small></div>
+      </section>
       <nav id="tabs" aria-label="Secțiuni panou"></nav>
       <aside aria-live="polite">
         <p class="eyebrow">REZULTAT COMANDĂ</p>
@@ -71,6 +84,7 @@
             Invertorul raportează energia PV și a sarcinii în kWh, dar pentru baterie raportează Ah.
             Estimările de mai jos nu sunt măsurători directe de la BMS.
           </p>
+          <p id="conversion-help"></p>
           <dl id="counters"></dl>
         </div>
       </section>

@@ -8,8 +8,14 @@ configuration:
   modbus_address:
     name: Modbus slave ID
   read_only:
-    name: Read only
-    description: When enabled, blocks all writes. Disabling permits MQTT commands and temporary R/W in the web panel. CSV export and import preview do not need write access.
+    name: Read only over MQTT
+    description: On by default. Manual editing is unlocked in the web panel. Disable only for trusted MQTT automations; writes still require an active R/W window.
+  write_lock:
+    name: Strict read-only lock
+    description: When enabled only FC03 is allowed. Neither the web panel nor MQTT can open R/W. Useful during diagnosis.
+  energy_voltage_mode:
+    name: Voltage for converting new Ah to kWh
+    description: interval uses time-averaged observed Vbat, falling back to Vref for missing data; fixed always uses Vref. Only future increments are affected.
   allow_service_commands:
     name: Allow service commands
     description: Additional opt-in for power, energy counter reset and lead-acid equalization. Not required to clear fault history.
