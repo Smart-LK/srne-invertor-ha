@@ -1,89 +1,8 @@
 #!/usr/bin/env python3
-"""
-inverter_mqtt.py v3.1.0 - SRNE Invertor Modbus RTU -> MQTT -> Home Assistant
-===========================================================================
-Dispozitiv testat: Easun ISI Max II 3.6kW/24V = SRNE HF2450S80H
-  Firmware: APP V6.64 (Jun 2022)
-  Boot V2.01  |  HW V2.00  |  ProductType: 4 = All-in-one solar charger
+"""SRNE USB-B RTU → MQTT / Home Assistant. Profile: HF2450S80H, APP 6.64.
 
-Interfata: Port USB-B (mufa patrata) -> CH340 -> /dev/ttyUSB*
-Protocol:  Modbus RTU, addr=1, 9600 8N1. FC03 implicit; FC06/FC16 numai cu read_only=false.
-
-===============================================================================
-REGISTER MAP CONFIRMAT (scan complet 2026-05-03, protocol v1.96)
-===============================================================================
-
-FAST POLL (poll_interval, default 30s):
-  P01 0x0100 x 15: SOC, Vbat, Ibat(signed), Vpv1, Ipv1, Ppv1, ChargeState@010B
-  P02 0x0210 x 16: MachineState(v1.96)=5=Inverter, AC data
-  P02 0x0204 x 31: RTC + Temp DC/AC/Trafo (SINGURUL mod pt temperaturi!)
-  P02 0x0204 x 4:  CurrFaultCode
-  P09 0xF02C x 8:  BatChgToday(Ah), BatDchgToday(Ah), PvToday, LoadToday
-  P09 0xF034 x 8:  BatChgTotal(Ah 32-bit), BatDchgTotal, PvTotal, LoadTotal
-  P09 0xF03C x 6:  InvWorkToday(min)
-
-SLOW POLL (slow_poll_interval, default 3600s):
-  P09 0xF000 x 28: PV/BatChg/BatDchg/GridChg 7 zile
-  P09 0xF01C x 11: Load energy 7 zile (confirmat)
-  P09 0xF04A x 2:  InvWorkTotal(h), GridWorkTotal(h)
-  P05 0xE000 x 5:  BatModel (type, cap, volt, pv chg max)
-  P05 0xE005 x 10: Bat voltage thresholds (OverVolt...DischgLimit)
-  P05 0xE00F x 16: Bat timers/SOC (E00F-E01E), E01F+ -> exception!
-  P07 0xE200 x 10: OutputPriority@E204, VoltSet, FreqSet
-  P07 0xE20A x 10: MaxChgCurr, ChgSourcePriority@E20F
-  P07 0xE214 x 8:  BMS settings (pana la E21B), E21C+ -> exception!
-  P10 0xF800+:     Fault records (32 x 16 regs), citit startup + 1/zi
-
-DEVICE CONTROL (write, confirmat):
-  0xDF00: Power on(1)/off(0)
-  0xDF02: Clear stats(0xBB), Clear fault history(0xCC)
-  0xDF0D: Equalize charge (1)
-  0x020C-020E: RTC sync
-  0xE204: Output priority (0=Solar, 1=Line, 2=SBU)
-  0xE20F: Chg source priority (0=PV prio, 1=AC prio, 2=Hybrid, 3=PV only)
-
-NOT AVAILABLE pe HF2450S80H:
-  0x010F-0x0111: Pv2 -> exception_0x02
-  0x0220+ standalone: Temps -> exception (doar via 0x0204 x 31)
-  E01F-E04D: Timed chg/dischg -> exception
-  E21C-E221: -> exception
-  E400-E437: Grid connection -> exception (off-grid model)
-
-===============================================================================
-HA Energy Dashboard:
-  pv_energy_total_kwh, load_energy_total_kwh  (total_increasing, device_class=energy)
-  battery_charge_total_kwh, battery_discharge_total_kwh  <- NOU v3.0.1
-    Calculat: Ah * Vref / 1000
-    Vref prioritate:
-      1. media(bat_float_chg_volt_v E009, bat_over_dischg_volt_v E00D)
-         Ex: (31.6V + 27.0V) / 2 = 29.3V pt 9S LiFePO4
-      2. BAT_TYPE_VNOM[bat_type_code]: N celule x Vcell_nominal
-         LiFePO4 x9 = 9 * 3.2V = 28.8V
-      3. bat_nominal_volt_v (E003): sistemul nominal 12/24/48V
-
-  Senzorii Ah (battery_charge_total_ah, battery_discharge_total_ah)
-  NU apar in HA Energy Dashboard (Ah nu este unitate de energie).
-  Sunt pastrati pentru afisarea valorii exacte in Ah.
-  Senzorul diagnostic battery_v_ref_v arata Vref folosita.
-
-MQTT Write Commands (publica la srne/cmd/TOPIC):
-  srne/cmd/output_priority -> 0/1/2 (solar/line/sbu)
-  srne/cmd/chg_source      -> 0/1/2/3
-  srne/cmd/power_on, power_off, clear_faults, clear_stats, equalize -> 1
-
-Changelog:
-  v3.0.1 - FIX: adaugat battery_charge_total_kwh si battery_discharge_total_kwh
-           (device_class=energy, unit=kWh, state_class=total_increasing)
-           Vref = media(bat_float_chg_volt_v E009, bat_over_dischg_volt_v E00D)
-           Fallback 1: BAT_TYPE_VNOM[bat_type_code] (N celule x V_nominala)
-           Fallback 2: bat_nominal_volt_v (E003 - ultimul resort)
-           Adaugat senzor diagnostic battery_v_ref_v
-           Adaugat BAT_TYPE_VNOM lookup dict
-  v3.0.0 - Scan complet 2026-05-03, implementare finala
-  v2.0.0 - Rewrite complet dupa scan 2026-05-02
-  v1.0.0 - Initial
-
-Autor: Smart-LK / Claude Sonnet, mai 2026
+See smx_ii_24v.json for supported read blocks and PANEL.md for LCD settings,
+fault-code sources, write restrictions and derived measurements.
 """
 
 import json
@@ -92,8 +11,10 @@ import signal
 import struct
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from queue import Empty, Full, Queue
 from threading import Event, Lock
 
 # On Linux, tcflush (pyserial.reset_input_buffer) can raise termios.error,
@@ -106,12 +27,21 @@ except ImportError:
 import paho.mqtt.client as mqtt
 import serial
 
+from energy import BatteryEnergy
+from panel import (BY_COMMAND, CURRENT_LIMITS, LIMIT_BY_COMMAND, ON_OFF, SETTINGS,
+                   active_faults, catalog, fault_text, supported_profile)
+from panel_web import start_ingress
+
 # --- Config -------------------------------------------------------------------
 
 DEFAULTS = {
     "serial_port":         None,
     "baud_rate":           9600,
     "read_only":           True,
+    "allow_service_commands": False,
+    "write_limit_total_a": 0,
+    "write_limit_ac_a":    0,
+    "write_limit_pv_a":    0,
     "modbus_address":      1,
     "poll_interval":       30,
     "slow_poll_interval":  3600,
@@ -131,6 +61,11 @@ def load_config(options_path="/data/options.json") -> dict:
         raise ValueError("Alege serial_port pentru USB-B al invertorului în Configurare.")
     if not isinstance(cfg["read_only"], bool):
         raise ValueError("read_only trebuie să fie true sau false")
+    if not isinstance(cfg["allow_service_commands"], bool):
+        raise ValueError("allow_service_commands trebuie să fie true sau false")
+    for key in ("write_limit_total_a", "write_limit_ac_a", "write_limit_pv_a"):
+        if type(cfg[key]) is not int or not 0 <= cfg[key] <= 80:
+            raise ValueError(f"{key}: plafon invalid (0–80 A)")
     return cfg
 
 
@@ -164,38 +99,53 @@ def _fc16(addr, reg, values):
 def _s16(v): return v if v < 0x8000 else v - 0x10000
 def _u32(lo, hi): return (hi << 16) | lo
 def _dec_str(regs): return ''.join(chr(r&0xFF) if 32<=r&0xFF<127 else '' for r in regs).strip()
-def _is_unset(v): return v == 0x7FFF
+def _is_unset(v): return v in (0x7FFF, 0xFFFF)
+
+
+def decode_clock(regs):
+    year_month, day_hour, min_sec = regs
+    try:
+        return datetime(2002 + (year_month >> 8), year_month & 255,
+                        day_hour >> 8, day_hour & 255, min_sec >> 8, min_sec & 255)
+    except ValueError:
+        return None
+
+
+# SRNE v1.96 §3.4 uses device-specific meanings for 04..0B.
+MODBUS_ERRORS = {1: "funcție nesuportată", 2: "registru sau bloc nesuportat", 3: "valoare nepermisă",
+                 4: "operație neacceptată", 5: "parolă incorectă", 6: "cadru sau CRC nevalid",
+                 7: "parametru doar pentru citire", 8: "parametrul nu se modifică în timpul funcționării",
+                 9: "protecție cu parolă", 10: "număr prea mare de registre", 11: "permisiune refuzată"}
+
+
+def exception_text(code):
+    return f"excepție Modbus 0x{code:02X}: {MODBUS_ERRORS.get(code, 'cod necunoscut')}"
 
 # --- Receive with slave address filter ----------------------------------------
 
 def _recv_slave_frame(ser, slave_addr: int, expected_regs: int, timeout=3.0):
     """Citeste frame Modbus valid de la slave_addr. Ignora alti slavi de pe bus."""
-    buf = bytearray(); start = time.monotonic(); ignored = 0
-    while time.monotonic() - start < timeout:
-        c = ser.read(256)
-        if c: buf.extend(c)
-        i = 0
-        while i < len(buf):
-            if buf[i] != slave_addr: ignored += 1; i += 1; continue
-            rest = buf[i:]
-            if len(rest) >= 3 and rest[1] == 3:
-                bc = rest[2]
-                if bc != expected_regs * 2: i += 1; continue
-                tot = 3 + bc + 2
-                if len(rest) < tot: break
-                frame = bytes(rest[:tot])
-                if struct.unpack("<H", frame[-2:])[0] == _crc16(frame[:-2]):
-                    if ignored > 0: logging.debug(f"Bus: ignorat {ignored}b")
-                    return frame, False
-                i += 1; continue
-            if len(rest) >= 5 and rest[1] == 0x83:
-                frame = bytes(rest[:5])
-                if struct.unpack("<H", frame[-2:])[0] == _crc16(frame[:-2]):
-                    if ignored > 0: logging.debug(f"Bus: ignorat {ignored}b")
-                    return frame, True
-                i += 1; continue
-            i += 1
-    if ignored > 0: logging.debug(f"Bus: ignorat {ignored}b (timeout)")
+    buf = bytearray()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        buf.extend(ser.read(256))
+        while len(buf) >= 3:
+            if buf[0] != slave_addr:
+                del buf[0]
+                continue
+            if buf[1] == 3 and buf[2] == expected_regs * 2:
+                length = 5 + buf[2]
+            elif buf[1] == 0x83:
+                length = 5
+            else:
+                del buf[0]
+                continue
+            if len(buf) < length:
+                break  # retain a partial frame for the next read
+            frame = bytes(buf[:length])
+            if int.from_bytes(frame[-2:], "little") == _crc16(frame[:-2]):
+                return frame, frame[1] == 0x83
+            del buf[0]
     return None, False
 
 # --- Modbus RTU ---------------------------------------------------------------
@@ -205,6 +155,7 @@ class ModbusRTU:
         self.port = port
         self.device_addr = device_addr
         self.read_only = read_only
+        self.last_write_error = ""
         self._baudrate = baudrate
         self._ser = None
         # Nu intercalăm o comandă MQTT cu o tranzacție de polling pe același port.
@@ -226,8 +177,8 @@ class ModbusRTU:
     def _send(self, frame):
         if self._ser is None:
             raise serial.PortNotOpenError()
-        self._ser.reset_input_buffer()
         time.sleep(0.06)
+        self._ser.reset_input_buffer()
         self._ser.write(frame)
 
     def read_registers(self, reg: int, cnt: int) -> list | None:
@@ -239,21 +190,31 @@ class ModbusRTU:
         if frame is None:
             logging.warning(f"Timeout FC03 0x{reg:04X}x{cnt}"); return None
         if is_exc:
-            logging.warning(f"Exception FC03 0x{reg:04X}: 0x{frame[2]:02X}"); return None
+            logging.warning("Exception FC03 0x%04X: %s", reg, exception_text(frame[2])); return None
         return [struct.unpack(">H", frame[3+i*2:5+i*2])[0] for i in range(cnt)]
 
     def _write(self, frame: bytes, expected_ack: bytes) -> bool:
+        self.last_write_error = ""
         if self.read_only:
-            logging.warning("Scriere blocată (read_only)")
+            self.last_write_error = "scriere blocată în modul doar citire"
             return False
+        # A write can take longer than one pyserial read timeout. Collect a
+        # fragmented ACK, but never resend a write (especially clear/power).
         with self._lock:
             self._send(frame)
-            ack = self._ser.read(8)
-        # FC06 echoes the request; FC16 acknowledges the address and count.
-        ok = ack == expected_ack
+            deadline = time.monotonic() + 2
+            ack = bytearray()
+            while len(ack) < 8 and time.monotonic() < deadline:
+                ack.extend(self._ser.read(8 - len(ack)))
+                if (len(ack) >= 5 and ack[:2] == bytes((frame[0], frame[1] | 0x80))
+                        and int.from_bytes(ack[3:5], "little") == _crc16(ack[:3])):
+                    self.last_write_error = exception_text(ack[2])
+                    break
+        if ack != expected_ack:
+            self.last_write_error = self.last_write_error or "fără confirmare Modbus validă"
         logging.info("FC%02X 0x%04X: %s", frame[1], int.from_bytes(frame[2:4], "big"),
-                     "confirmat" if ok else "fără confirmare validă")
-        return ok
+                     self.last_write_error or "ACK")
+        return not self.last_write_error
 
     def write_register(self, reg: int, val: int) -> bool:
         frame = _fc06(self.device_addr, reg, val)
@@ -266,22 +227,23 @@ class ModbusRTU:
 
     def read_rtc(self) -> datetime | None:
         r = self.read_registers(0x020C, 3)
-        if not r: return None
-        try:
-            r0,r1,r2=r
-            return datetime((r0>>8)+2002, r0&0xFF, r1>>8, r1&0xFF, r2>>8, r2&0xFF)
-        except: return None
+        return decode_clock(r) if r else None
 
-    def sync_rtc(self) -> bool:
-        inv = self.read_rtc(); now = datetime.now()
+    def sync_rtc(self, permitted) -> str:
+        inv = self.read_rtc()
+        now = datetime.now()
         if inv is None:
-            logging.warning("RTC check: nu pot citi; fără scriere"); return False
-        drift = abs((now-inv).total_seconds())
-        logging.info(f"RTC check: inv={inv.strftime('%H:%M:%S')} sys={now.strftime('%H:%M:%S')} drift={drift:.0f}s")
-        if drift > 60:
-            logging.info(f"RTC sync -> {now.strftime('%Y-%m-%d %H:%M:%S')}")
-            return self._write_rtc(now)
-        logging.info("RTC ok, fara sync"); return False
+            return "Ceas necitit; nu am scris nimic."
+        if abs((now - inv).total_seconds()) <= 60:
+            return "Ceasul diferă cu cel mult un minut; nu a fost necesară o scriere."
+        if not permitted():
+            return "Comandă expirată; ceasul nu a fost scris."
+        if not self._write_rtc(now):
+            return f"Ceas neconfirmat: {self.last_write_error}"
+        observed = self.read_rtc()
+        if observed and abs((datetime.now() - observed).total_seconds()) <= 60:
+            return f"Ceas verificat prin recitire: {observed.isoformat(sep=' ')}"
+        return "ACK primit, dar ora nu a fost confirmată prin recitire."
 
     def _write_rtc(self, dt: datetime) -> bool:
         yy = dt.year - 2002
@@ -294,90 +256,20 @@ CHARGE_STATE = {0:"Off", 1:"Quick charge", 2:"Const voltage",
                 4:"Float", 6:"Li activate", 8:"Full"}
 
 MACHINE_STATE_V196 = {  # la 0x0210, confirmat pe HF2450S80H
-    0:"Init", 1:"Standby", 2:"AC power", 3:"Inverter", 4:"AC power",
+    0:"Power-on delay", 1:"Standby", 2:"Initialization", 3:"Soft start", 4:"AC power",
     5:"Inverter operation", 6:"Inv->AC", 7:"AC->Inv",
     8:"Bat activate", 9:"Manual shutdown", 10:"Fault",
 }
 
 BATTERY_TYPE = {
-    0:"User define", 1:"SLD", 2:"FLD", 3:"GEL",
+    0:"Personalizat (USE)", 1:"Plumb etanș (SLd)", 2:"Plumb deschis (FLd)", 3:"Gel (GEL)",
     4:"LiFePO4 x14", 5:"LiFePO4 x15", 6:"LiFePO4 x16",
-    7:"LiFePO4 x7",  8:"LiFePO4 x8",  9:"LiFePO4 x9",
+    7:"LiFePO4 ×7 (LF07)", 8:"LiFePO4 ×8 (LF08)", 9:"LiFePO4 ×9 (LF09)",
     10:"Ternary x7", 11:"Ternary x8", 12:"Ternary x13", 13:"Ternary x14",
-}
-
-# Tensiunea nominala a pack-ului (V) per tip baterie.
-# LiFePO4:  3.2 V/celula nominal (punct de repaus ~50% SOC)
-# Ternary:  3.6 V/celula nominal
-# Folosit ca fallback in calculul kWh din Ah, daca registrii de tensiune
-# float/overdischarge nu sunt inca disponibili in slow_cache.
-BAT_TYPE_VNOM = {
-    4:  14 * 3.2,   # LiFePO4 x14 = 44.8V  (sistem 48V)
-    5:  15 * 3.2,   # LiFePO4 x15 = 48.0V  (sistem 48V)
-    6:  16 * 3.2,   # LiFePO4 x16 = 51.2V  (sistem 48V)
-    7:   7 * 3.2,   # LiFePO4 x7  = 22.4V  (sistem 24V)
-    8:   8 * 3.2,   # LiFePO4 x8  = 25.6V  (sistem 24V)
-    9:   9 * 3.2,   # LiFePO4 x9  = 28.8V  (sistem 24V) <- sistemul nostru
-    10:  7 * 3.6,   # Ternary x7  = 25.2V  (sistem 24V)
-    11:  8 * 3.6,   # Ternary x8  = 28.8V  (sistem 24V)
-    12: 13 * 3.6,   # Ternary x13 = 46.8V  (sistem 48V)
-    13: 14 * 3.6,   # Ternary x14 = 50.4V  (sistem 48V)
 }
 
 OUTPUT_PRIORITY = {0:"Solar", 1:"Line", 2:"SBU"}
 CHG_SOURCE = {0:"PV priority", 1:"AC priority", 2:"Hybrid", 3:"PV only"}
-
-FAULT_CODES = {
-    1:"Bat overvoltage",   2:"Bat undervoltage",
-    3:"Bat discharge overcurrent", 4:"Load short",
-    5:"Bat overtemperature", 6:"Bat undertemperature",
-    7:"Inv overvoltage",   8:"Inv undervoltage",
-    9:"Inv overcurrent",  10:"Bus overvoltage",
-    11:"Bus undervoltage",12:"Inv overload",
-    13:"Fan fault",       14:"PV overvoltage",
-    15:"PV overcurrent",  16:"Bat reverse",
-    17:"Bat temp sensor", 18:"Inv output short",
-    19:"Grid overvoltage",20:"Grid undervoltage",
-    21:"Grid over-freq",  22:"Grid under-freq",
-    23:"Output inconsistency", 24:"Output imbalance",
-}
-
-# --- Battery Vref calculator --------------------------------------------------
-
-def compute_bat_v_ref(data: dict) -> tuple[float, str]:
-    """
-    Calculeaza tensiunea de referinta (Vref) pentru conversia Ah -> kWh.
-
-    Prioritate:
-    1. Media dintre tensiunea de float (E009) si tensiunea de over-discharge (E00D).
-       Reprezinta tensiunea medie reala de operare a pack-ului.
-       Exemplu 9S LiFePO4: (31.6V + 27.0V) / 2 = 29.3V
-
-    2. Tensiunea nominala din tipul bateriei (BAT_TYPE_VNOM):
-       N celule x V_nominala/celula (LiFePO4: 3.2V, Ternary: 3.6V)
-       Exemplu LiFePO4 x9: 9 * 3.2V = 28.8V
-
-    3. bat_nominal_volt_v (E003): selectia sistemului (12/24/48V).
-       Cel mai putin precis, ultimul resort.
-
-    Returneaza (v_ref, sursa) unde sursa e un string descriptiv pentru log.
-    """
-    v_float = data.get('bat_float_chg_volt_v', 0)
-    v_od    = data.get('bat_over_dischg_volt_v', 0)
-    bt      = data.get('bat_type_code', -1)
-    v_nom   = data.get('bat_nominal_volt_v', 24)
-
-    if v_float > 0 and v_od > 0:
-        v_ref = round((v_float + v_od) / 2, 2)
-        src   = f"media float({v_float}V) + OD({v_od}V) = {v_ref}V"
-    elif bt in BAT_TYPE_VNOM:
-        v_ref = round(BAT_TYPE_VNOM[bt], 2)
-        src   = f"tip {BATTERY_TYPE.get(bt, bt)} = {v_ref}V"
-    else:
-        v_ref = float(v_nom)
-        src   = f"E003 nominal = {v_nom}V (fallback)"
-
-    return v_ref, src
 
 # --- Parse functions ----------------------------------------------------------
 
@@ -386,7 +278,7 @@ def parse_p01_dc(regs: list) -> dict:
     def r(a): return regs[a-0x0100] if 0<=a-0x0100<len(regs) else 0
     ibat=_s16(r(0x0102)); cs=r(0x010B)&0xFF
     return {
-        "battery_soc":              r(0x0100)&0xFF,
+        "battery_soc":              r(0x0100) if r(0x0100) <= 100 else None,
         "battery_voltage":          round(r(0x0101)*0.1, 1),
         "battery_current":          round(ibat*0.1, 1),
         "pv_voltage":               round(r(0x0107)*0.1, 1),
@@ -413,7 +305,7 @@ def parse_p02_ac_v196(regs: list) -> dict:
         "ac_output_frequency":  round(r(0x0218)*0.01, 2),
         "ac_active_power":      pac,
         "ac_apparent_power":    pap,
-        "power_factor":         round(pac/pap, 3) if pap else 0.0,
+        "power_factor":         round(pac/pap, 3) if pap else None,
         "load_ratio":           r(0x021F),
         "line_chg_current":     round(r(0x021E)*0.1, 1),
     }
@@ -422,11 +314,9 @@ def parse_p02_ac_v196(regs: list) -> dict:
 def parse_p02_old_temps(regs: list) -> dict:
     """P02 0x0204 x 31. SINGURUL mod de citire temperaturi pe HF2450S80H."""
     def r(a): return regs[a-0x0204] if 0<=a-0x0204<len(regs) else 0
-    r0,r1,r2=r(0x020C),r(0x020D),r(0x020E)
-    try: rtc=f"{(r0>>8)+2002:04d}-{r0&0xFF:02d}-{r1>>8:02d}T{r1&0xFF:02d}:{r2>>8:02d}:{r2&0xFF:02d}"
-    except: rtc="invalid"
+    rtc = decode_clock([r(0x020C), r(0x020D), r(0x020E)])
     return {
-        "rtc_datetime":     rtc,
+        "rtc_datetime":     rtc.isoformat() if rtc else None,
         "temp_dc_side":     round(_s16(r(0x0220))*0.1, 1),
         "temp_ac_side":     round(_s16(r(0x0221))*0.1, 1),
         "temp_transformer": round(_s16(r(0x0222))*0.1, 1),
@@ -485,57 +375,74 @@ def parse_f03c(regs: list) -> dict:
 
 def parse_battery_settings(r1, r2, r3) -> dict:
     """P05. Praguri in sistem 12V x 0.1, scalate cu (Vnom/12)."""
-    result={}
-    if r1 and len(r1)>=5:
-        bat_v=r1[3]; bt=r1[4]
-        result.update({
-            "bat_pv_chg_max_a":   r1[1],
-            "bat_nominal_cap_ah": r1[2],
-            "bat_nominal_volt_v": bat_v,
-            "bat_type_code":      bt,
-            "bat_type":           BATTERY_TYPE.get(bt, f"?({bt})"),
-        })
-    else: bat_v=24
-    vf = bat_v/12.0 if (r1 and r1[3]>0) else 2.0
-    if r2 and len(r2)>=10:
+    result = {}
+    bat_v = None
+    if r1 and len(r1) == 5:
+        _, pv_max, capacity, nominal, bt = r1
+        if not _is_unset(pv_max):
+            result["bat_pv_chg_max_a"] = round(pv_max * 0.1, 1)  # E001, 0.1 A
+        if not _is_unset(capacity):
+            result["bat_nominal_cap_ah"] = capacity
+        if nominal in (12, 24, 36, 48):
+            result["bat_nominal_volt_v"] = bat_v = nominal
+        if not _is_unset(bt):
+            result.update(bat_type_code=bt, bat_type=BATTERY_TYPE.get(bt, f"Cod {bt}"))
+    result.update(battery_thresholds(bat_v, r2, r3))
+    return result
+
+
+def battery_thresholds(bat_v, r2, r3):
+    result = {}
+    if bat_v and r2 and len(r2) == 10:
+        vf = bat_v / 12
         vn=["bat_over_volt_v","bat_chg_limit_volt_v","bat_const_chg_volt_v",
             "bat_improve_chg_volt_v","bat_float_chg_volt_v",
             "bat_improve_chg_back_volt_v","bat_over_dischg_back_volt_v",
             "bat_under_volt_v","bat_over_dischg_volt_v","bat_dischg_limit_volt_v"]
         for i,name in enumerate(vn):
-            result[name] = round(r2[i]*0.1*vf, 1)
-    if r3 and len(r3)>=4:
-        result.update({
-            "bat_dischg_stop_soc":      r3[0],
-            "bat_overdischg_delay_s":   r3[1],
-            "bat_const_chg_time_min":   r3[2],
-            "bat_improve_chg_time_min": r3[3],
-        })
+            if not _is_unset(r2[i]) and r2[i] > 0:
+                result[name] = round(r2[i]*0.1*vf, 1)
+    if r3:
+        for idx, name in enumerate(("bat_dischg_stop_soc", "bat_overdischg_delay_s", "bat_const_chg_time_min",
+                                    "bat_improve_chg_time_min", "bat_equal_interval_days")):
+            if idx < len(r3) and not _is_unset(r3[idx]):
+                result[name] = r3[idx]
+        if bat_v and len(r3) > 12 and not _is_unset(r3[12]) and r3[12] > 0:
+            result["bat_switch_to_line_v"] = round(r3[12] * 0.1 * bat_v / 12, 1)
     return result
 
 
-def parse_inverter_settings(ri1, ri2, ri3) -> dict:
-    """P07. Confirmat pana la E21B. E21C+ exception. Filtru 0x7FFF."""
-    result={}
-    if ri1 and len(ri1)>=10:
-        op=ri1[4]
-        result.update({
-            "output_priority_code": op,
-            "output_priority":      OUTPUT_PRIORITY.get(op, f"?({op})"),
-            "output_volt_set_v":    round(ri1[8]*0.1, 1),
-            "output_freq_set_hz":   round(ri1[9]*0.01, 2),
-        })
-    if ri2 and len(ri2)>=10:
-        mc=ri2[0]; cs=ri2[5]
-        result.update({
-            "max_chg_current_a":        round(mc*0.1,1) if not _is_unset(mc) else None,
-            "chg_source_priority_code": cs,
-            "chg_source_priority":      CHG_SOURCE.get(cs, f"?({cs})"),
-        })
-    if ri3 and len(ri3)>=8:
-        bms=ri3[7]
-        if not _is_unset(bms): result["bms_protocol"]=bms
-    return {k:v for k,v in result.items() if v is not None}
+def parse_inverter_settings(output, charging) -> dict:
+    raw = {}
+    for block, regs in (("inverter_output", output), ("inverter_charging", charging)):
+        start, count = BLOCKS[block]
+        if regs and len(regs) == count:
+            raw.update((start + i, v) for i, v in enumerate(regs) if not _is_unset(v))
+    # Missing/unrecognised option ≠ the first option. Never infer a menu state.
+    result = {"panel": {s.number: s.options[raw[s.register]] for s in SETTINGS
+                        if raw.get(s.register) in s.options}}
+    result["panel_unknown"] = {s.number: raw[s.register] for s in SETTINGS
+                               if s.register in raw and raw[s.register] not in s.options}
+    if raw.get(0xE206) in ON_OFF:
+        result["equalization_enabled"] = ON_OFF[raw[0xE206]]
+    for reg, key, enum in ((0xE204, "output_priority", OUTPUT_PRIORITY),
+                           (0xE20F, "chg_source_priority", CHG_SOURCE)):
+        if reg in raw:
+            result[key + "_code"] = raw[reg]
+            result[key] = enum.get(raw[reg], f"Cod {raw[reg]}")
+    for reg, key, divisor in ((0xE205, "line_chg_limit_a", 10), (0xE208, "output_volt_set_v", 10),
+                              (0xE209, "output_freq_set_hz", 100), (0xE20A, "max_chg_current_a", 10)):
+        if reg in raw:
+            result[key] = raw[reg] / divisor
+    return result
+
+
+def read_panel(mb):
+    settings = parse_inverter_settings(mb.read_registers(*BLOCKS["inverter_output"]),
+                                       mb.read_registers(*BLOCKS["inverter_charging"]))
+    model = mb.read_registers(*BLOCKS["battery_model"])
+    settings.update(parse_battery_settings(model, None, None))
+    return settings
 
 
 def read_fault_records(mb: ModbusRTU) -> list | None:
@@ -544,17 +451,26 @@ def read_fault_records(mb: ModbusRTU) -> list | None:
     for rec in range(32):
         base=0xF800+rec*0x10
         r=mb.read_registers(base,16)
-        if r is None: return None
+        if not r or len(r) != 16: return None
         fc=r[0]
         if fc==0: continue
-        r0,r1,r2=r[1],r[2],r[3]
-        try: yr=(r0>>8)+2002; t=f"{yr}-{r0&0xFF:02d}-{r1>>8:02d} {r1&0xFF:02d}:{r2>>8:02d}:{r2&0xFF:02d}"
-        except: t="?"
-        faults.append({"record":rec,"code":fc,"desc":FAULT_CODES.get(fc,f"code {fc}"),
-            "time":t,"data":[f"0x{v:04X}" for v in r[4:16]]})
+        when = decode_clock(r[1:4])
+        faults.append({"record": rec, "code": fc, "desc": fault_text(fc),
+                       "time": when.isoformat(sep=" ") if when else None})
         time.sleep(0.05)
     logging.info(f"Fault records: {len(faults)} în istoric")
     return faults
+
+
+def history_state(records):
+    if records is None:  # incomplete scan: unknown, not an empty history
+        return {}
+    ordered = sorted(records, key=lambda item: item["time"] or "", reverse=True)
+    result = {"fault_count": len(records), "fault_history": ordered}
+    if ordered and ordered[0]["time"]:
+        result["latest_fault_desc"] = ordered[0]["desc"]
+        result["latest_fault_time"] = ordered[0]["time"]
+    return result
 
 
 def read_product_info(mb: ModbusRTU) -> dict:
@@ -586,19 +502,23 @@ def read_product_info(mb: ModbusRTU) -> dict:
 
 # --- Fast poll ----------------------------------------------------------------
 
-def read_fast(mb: ModbusRTU) -> dict | None:
+def read_fast(mb: ModbusRTU, retry_dc=False) -> dict | None:
     result={"timestamp":datetime.now().isoformat()}
     r=mb.read_registers(*BLOCKS["dc"])
+    if r is None and retry_dc:
+        r=mb.read_registers(*BLOCKS["dc"])  # one FC03 retry on an established link; never retry a write
     if r is None: return None
     result.update(parse_p01_dc(r)); time.sleep(0.12)
     r=mb.read_registers(*BLOCKS["ac"])
     if r: result.update(parse_p02_ac_v196(r)); time.sleep(0.12)
     r=mb.read_registers(*BLOCKS["rtc_temperatures"])
-    if r: result.update(parse_p02_old_temps(r)); time.sleep(0.12)
-    r=mb.read_registers(*BLOCKS["fault_bits"])
     if r:
-        fc=[r[i] for i in range(4)]
-        result["fault_codes_raw"]=fc; result["fault_active"]=any(c!=0 for c in fc)
+        result.update(parse_p02_old_temps(r))
+        result.update(active_faults(r[:4]))
+    else:
+        r = mb.read_registers(*BLOCKS["active_fault_codes"])
+        if r:
+            result.update(active_faults(r))
     time.sleep(0.1)
     r=mb.read_registers(*BLOCKS["daily"])
     if r: result.update(parse_f02c(r)); time.sleep(0.1)
@@ -610,7 +530,7 @@ def read_fast(mb: ModbusRTU) -> dict | None:
 
 # --- Slow poll ----------------------------------------------------------------
 
-def read_slow(mb: ModbusRTU) -> dict:
+def read_slow(mb: ModbusRTU, model: dict) -> dict:
     result={}
     r=mb.read_registers(*BLOCKS["history"])
     if r:
@@ -624,14 +544,13 @@ def read_slow(mb: ModbusRTU) -> dict:
     if r:
         result["inv_work_total_h"]=r[0]; result["grid_work_total_h"]=r[1]
     time.sleep(0.12)
-    r1=mb.read_registers(*BLOCKS["battery_model"]); time.sleep(0.1)
     r2=mb.read_registers(*BLOCKS["battery_voltages"]); time.sleep(0.1)
     r3=mb.read_registers(*BLOCKS["battery_timers"])
-    result.update(parse_battery_settings(r1,r2,r3)); time.sleep(0.12)
-    ri1=mb.read_registers(*BLOCKS["inverter_output"]); time.sleep(0.1)
-    ri2=mb.read_registers(*BLOCKS["inverter_charging"]); time.sleep(0.1)
-    ri3=mb.read_registers(*BLOCKS["inverter_bms"])
-    result.update(parse_inverter_settings(ri1,ri2,ri3))
+    result.update(battery_thresholds(model.get("bat_nominal_volt_v"), r2, r3)); time.sleep(0.12)
+    result["slow_read_at"] = datetime.now().isoformat(timespec="seconds")
+    ri3 = mb.read_registers(*BLOCKS["inverter_bms"])
+    if ri3 and not _is_unset(ri3[7]):
+        result["bms_protocol"] = ri3[7]
     return result
 
 # --- MQTT + HA Discovery ------------------------------------------------------
@@ -640,7 +559,7 @@ def read_slow(mb: ModbusRTU) -> dict:
 # sc_override: None=auto, "total_increasing", "measurement", ""=no state_class
 SENSORS = [
     # Battery
-    ("battery_soc","%","battery","SOC Baterie","mdi:battery",None,0,None),
+    ("battery_soc","%","battery","SOC baterie (estimat, raportat de invertor)","mdi:battery",None,0,None),
     ("battery_voltage","V","voltage","Tensiune Baterie","mdi:battery-charging",None,1,None),
     ("battery_current","A","current","Curent Baterie","mdi:current-dc",None,1,None),
     ("battery_charge_today_ah","Ah",None,"Incarcare Bat Azi","mdi:battery-arrow-up",None,0,"measurement"),
@@ -649,9 +568,9 @@ SENSORS = [
     ("battery_charge_total_ah","Ah",None,"Incarcare Bat Total","mdi:battery-plus",None,0,"total_increasing"),
     ("battery_discharge_total_ah","Ah",None,"Descarcare Bat Total","mdi:battery-minus",None,0,"total_increasing"),
     # kWh total (HA Energy Dashboard - device_class=energy, state_class=total_increasing)
-    # Calculat: Ah * Vref / 1000 (Vref = media float+OD > tip baterie > E003 nominal)
-    ("battery_charge_total_kwh","kWh","energy","Incarcare Bat Total kWh","mdi:battery-plus",None,2,"total_increasing"),
-    ("battery_discharge_total_kwh","kWh","energy","Descarcare Bat Total kWh","mdi:battery-minus",None,2,"total_increasing"),
+    # Estimare: Ah * Vref / 1000 (Vref fixă de la prima pereche validă float/OD).
+    ("battery_charge_total_kwh","kWh","energy","Energie încărcată în baterie (estimată)","mdi:battery-plus",None,2,"total_increasing"),
+    ("battery_discharge_total_kwh","kWh","energy","Energie descărcată din baterie (estimată)","mdi:battery-minus",None,2,"total_increasing"),
     # PV
     ("pv_voltage","V","voltage","Tensiune PV","mdi:solar-panel",None,1,None),
     ("pv_current","A","current","Curent PV","mdi:solar-panel",None,1,None),
@@ -664,7 +583,7 @@ SENSORS = [
     ("ac_output_current","A","current","Curent AC Out","mdi:current-ac",None,1,None),
     ("ac_active_power","W","power","Putere Activa AC","mdi:lightning-bolt",None,0,None),
     ("ac_apparent_power","VA",None,"Putere Aparenta AC","mdi:lightning-bolt",None,0,None),
-    ("power_factor",None,"power_factor","Factor Putere","mdi:angle-acute",None,3,None),
+    ("power_factor",None,"power_factor","Factor de putere (calculat P/S)","mdi:angle-acute",None,3,None),
     ("load_ratio","%",None,"Sarcina %","mdi:gauge",None,0,None),
     ("line_chg_current","A","current","Curent Incarcare Retea","mdi:transmission-tower",None,1,None),
     ("load_energy_today_kwh","kWh","energy","Consum Sarcina Azi","mdi:home-lightning-bolt",None,1,"total_increasing"),
@@ -690,25 +609,45 @@ SENSORS = [
     ("model_code",None,None,"Cod Model","mdi:identifier","diagnostic",None,""),
     ("cpu_build_time",None,None,"Firmware Build Date","mdi:calendar-clock","diagnostic",None,""),
     # Battery settings (slow poll)
-    ("bat_pv_chg_max_a","A",None,"PV I Max Incarcare","mdi:solar-panel","diagnostic",0,""),
+    ("bat_pv_chg_max_a","A",None,"Limită de încărcare din panouri_36","mdi:solar-panel","diagnostic",1,""),
     ("bat_nominal_cap_ah","Ah",None,"Capacitate Nominala","mdi:battery","diagnostic",0,""),
     ("bat_nominal_volt_v","V",None,"Tensiune Nominala Bat","mdi:battery","diagnostic",0,""),
-    ("bat_type",None,None,"Tip Baterie","mdi:battery-heart","diagnostic",None,""),
-    ("bat_float_chg_volt_v","V","voltage","Tensiune Float","mdi:battery-charging","diagnostic",1,""),
-    ("bat_over_dischg_volt_v","V","voltage","Tensiune OverDischg","mdi:battery-alert","diagnostic",1,""),
-    ("bat_under_volt_v","V","voltage","Tensiune UnderVolt","mdi:battery-low","diagnostic",1,""),
+    ("bat_type",None,None,"Profil baterie_08","mdi:battery-heart","diagnostic",None,""),
+    ("bat_float_chg_volt_v","V","voltage","Tensiune de menținere baterie_11","mdi:battery-charging","diagnostic",1,""),
+    ("bat_over_dischg_volt_v","V","voltage","Prag oprire descărcare baterie_12","mdi:battery-alert","diagnostic",1,""),
+    ("bat_under_volt_v","V","voltage","Prag avertizare subtensiune baterie_14","mdi:battery-low","diagnostic",1,""),
     # Vref diagnostic - tensiunea de referinta folosita la calculul kWh
-    ("battery_v_ref_v","V","voltage","Vref Bat (kWh calc)","mdi:calculator","diagnostic",1,""),
+    ("battery_v_ref_v","V","voltage","Tensiune de referință pentru energie (estimată)","mdi:calculator","diagnostic",1,""),
     # Faults
-    ("fault_count",None,None,"Numar Faulturi","mdi:alert-circle","diagnostic",0,""),
-    ("latest_fault_desc",None,None,"Ultimul Fault","mdi:alert","diagnostic",None,""),
-    ("latest_fault_time",None,None,"Timp Ultim Fault","mdi:clock-alert","diagnostic",None,""),
+    ("fault_count",None,None,"Număr de erori în istoric","mdi:alert-circle","diagnostic",0,""),
+    ("latest_fault_desc",None,None,"Ultima eroare datată","mdi:alert","diagnostic",None,""),
+    ("latest_fault_time",None,None,"Ora ultimei erori datate","mdi:clock-alert","diagnostic",None,""),
+    ("active_faults_text",None,None,"Erori active (cod și descriere)","mdi:alert-outline","diagnostic",None,""),
+    ("panel_access",None,None,"Acces panou LCD","mdi:monitor-dashboard","diagnostic",None,""),
+    ("max_chg_current_a","A","current","Limită totală de încărcare citită_07","mdi:battery-charging","diagnostic",1,""),
+    ("line_chg_limit_a","A","current","Limită de încărcare AC citită_28","mdi:transmission-tower","diagnostic",1,""),
+    ("output_volt_set_v","V","voltage","Tensiune AC configurată_38","mdi:power-socket-eu","diagnostic",1,""),
     # 7-day history
     ("pv_energy_yesterday_kwh","kWh","energy","PV Ieri","mdi:solar-power","diagnostic",1,""),
     ("load_energy_yesterday_kwh","kWh","energy","Consum Ieri","mdi:home-lightning-bolt","diagnostic",1,""),
     ("bat_chg_yesterday_ah","Ah",None,"Incarcare Bat Ieri","mdi:battery-arrow-up","diagnostic",0,"measurement"),
     ("bat_dischg_yesterday_ah","Ah",None,"Descarcare Bat Ieri","mdi:battery-arrow-down","diagnostic",0,"measurement"),
 ]
+
+
+# Friendly names can evolve; keep predictable defaults on new installs too.
+# HA keeps registry IDs for existing unique_ids, including user customisations.
+SENSOR_IDS = {
+    "battery_soc": "soc_baterie", "battery_charge_total_kwh": "incarcare_bat_total_kwh",
+    "battery_discharge_total_kwh": "descarcare_bat_total_kwh", "power_factor": "factor_putere",
+    "battery_v_ref_v": "vref_bat_kwh_calc", "bat_type": "tip_baterie",
+    "bat_float_chg_volt_v": "tensiune_float", "bat_over_dischg_volt_v": "tensiune_overdischg",
+    "bat_under_volt_v": "tensiune_undervolt", "bat_pv_chg_max_a": "pv_i_max_incarcare",
+    "fault_count": "numar_faulturi", "latest_fault_desc": "ultimul_fault", "latest_fault_time": "timp_ultim_fault",
+    "active_faults_text": "erori_active", "panel_access": "acces_panou_lcd",
+    "line_chg_limit_a": "limita_ac_citita_28", "max_chg_current_a": "limita_totala_citita_07",
+    "output_volt_set_v": "tensiune_configurata_38",
+}
 
 
 def _make_device(pi: dict) -> dict:
@@ -731,12 +670,19 @@ def publish_discovery(client, cfg: dict, pi: dict):
     # Preserve existing control entity IDs and automations without enabling
     # presses (or deleting retained discovery configs) during a read-only test.
     controls = dict(common)
-    if cfg["read_only"]:
+    if cfg["read_only"] or not supported_profile(pi):
         controls["availability_template"] = "offline"
 
     for key,unit,dc,name,icon,ent_cat,precision,sc_override in SENSORS:
         p={**common, "name":name,"unique_id":f"srne_{key}","state_topic":state,
            "value_template":f"{{{{ value_json.get('{key}') }}}}","icon":icon}
+        if key in SENSOR_IDS:
+            p["default_entity_id"] = f"sensor.srne_invertor_{SENSOR_IDS[key]}"
+        if key in ("panel_access", "fault_count"):
+            # Attach only the small menu/history object, never the whole state.
+            attr, field = ("parametri", "panel") if key == "panel_access" else ("inregistrari", "fault_history")
+            p["json_attributes_topic"] = state
+            p["json_attributes_template"] = "{{ {'%s': value_json.get('%s')} | tojson }}" % (attr, field)
         if unit: p["unit_of_measurement"]=unit
         if dc: p["device_class"]=dc
         if ent_cat: p["entity_category"]=ent_cat
@@ -755,53 +701,177 @@ def publish_discovery(client, cfg: dict, pi: dict):
         "value_template":"{{ {true: 'ON', false: 'OFF'}.get(value_json.get('fault_active'), none) }}",
         "device_class":"problem","entity_category":"diagnostic"}),retain=True)
 
-    for key,name,vmin,vmax in [("output_priority","Prioritate Iesire (set)",0,2),
-                                ("chg_source","Sursa Incarcare (set)",0,3)]:
-        client.publish(f"{prefix}/number/srne_{key}_set/config",json.dumps({
-            "name":name,"unique_id":f"srne_set_{key}","command_topic":f"{cmd}/{key}",
-            "min":vmin,"max":vmax,"step":1,"mode":"box",**controls,
-            "entity_category":"config","icon":"mdi:cog"}),retain=True)
+    # Each menu entity uses real FC03 state, never an optimistic local echo.
+    def menu_availability(condition):
+        return {"availability_mode": "all", "availability": [
+            {"topic": common["availability_topic"]},
+            {"topic": state, "value_template": "{{ 'online' if value_json.get('panel_writable') and "
+             + condition + " else 'offline' }}"}]}
 
-    for key,name in [("clear_faults","Sterge Faulturi"),("clear_stats","Sterge Statistici"),
-                     ("power_off","Oprire Invertor"),("power_on","Pornire Invertor"),("equalize","Egalizare")]:
-        client.publish(f"{prefix}/button/srne_{key}/config",json.dumps({
-            "name":name,"unique_id":f"srne_btn_{key}","command_topic":f"{cmd}/{key}",
-            "payload_press":"1",**controls,"entity_category":"config",
-            "icon":"mdi:gesture-tap"}),retain=True)
+    def menu_config(component, setting, name, template, available, **extra):
+        uid = f"srne_panel_{setting.command}"
+        payload = {"device": common["device"], "entity_category": "config", "unique_id": uid,
+                   "default_entity_id": f"{component}.srne_invertor_{setting.command}_{setting.number}",
+                   "name": name, "state_topic": state, "value_template": template,
+                   "command_topic": f"{cmd}/{setting.command}", "optimistic": False, "retain": False,
+                   **menu_availability(available), **extra}
+        client.publish(f"{prefix}/{component}/{uid}/config", json.dumps(payload), retain=True)
+
+    for setting in SETTINGS:
+        field = f"value_json.get('panel', {{}}).get('{setting.number}')"
+        menu_config("select", setting, setting.name, "{{ " + field + " }}", field,
+                    options=list(setting.options.values()))
+    for setting in CURRENT_LIMITS:
+        ceiling = cfg[setting.ceiling]
+        field = f"value_json.get('{setting.state_key}')"
+        maximum = max(5, ceiling - ceiling % 5)
+        # HA rejects out-of-range number states *even when unavailable*. Show
+        # those actual values in the read-only sensor / Ingress instead.
+        available = f"({field} is number and 5 <= {field} <= {maximum})" if ceiling >= 5 else "false"
+        template = "{{ " + field + " if " + available + " else none }}"
+        menu_config("number", setting, f"{setting.title}_{setting.number}", template, available,
+                    min=5, max=maximum, step=5, mode="box", unit_of_measurement="A")
+
+    # Preserve existing number.set_value automations. The panel uses selects.
+    for key,name,field,vmax in [("output_priority","Prioritate Iesire (set)","output_priority_code",2),
+                                ("chg_source","Sursa Incarcare (set)","chg_source_priority_code",3)]:
+        client.publish(f"{prefix}/number/srne_{key}_set/config",json.dumps({
+            "device": common["device"], **menu_availability(f"'{BY_COMMAND[key].number}' in value_json.get('panel', {{}})"),
+            "name":name,"unique_id":f"srne_set_{key}","command_topic":f"{cmd}/{key}",
+            "state_topic":state,"value_template":"{{ value_json.get('%s') if '%s' in value_json.get('panel', {}) else none }}"
+            % (field, BY_COMMAND[key].number),
+            "min":0,"max":vmax,"step":1,"mode":"box",
+            "optimistic": False,"entity_category":"config","icon":"mdi:cog"}),retain=True)
+
+    client.publish(f"{prefix}/sensor/srne_command_result/config", json.dumps({
+        **common, "name":"Rezultat comandă", "unique_id":"srne_command_result",
+        "default_entity_id":"sensor.srne_invertor_rezultat_comanda", "entity_category":"diagnostic",
+        "state_topic": f"{base}/command_result", "icon":"mdi:message-check-outline"}), retain=True)
+
+    for key,name in [("clear_faults","Șterge istoricul erorilor"),("clear_stats","Sterge Statistici"),
+                     ("power_off","Oprire Invertor"),("power_on","Pornire Invertor"),("equalize","Egalizare"),
+                     ("sync_clock", "Sincronizează ceasul invertorului_39")]:
+        button = {**controls, "name":name,"unique_id":f"srne_btn_{key}","command_topic":f"{cmd}/{key}",
+                  "payload_press":"1","entity_category":"config","icon":"mdi:gesture-tap"}
+        if key == "clear_faults":
+            button["default_entity_id"] = "button.srne_invertor_sterge_faulturi"
+        if key in SERVICE_COMMANDS and not cfg["allow_service_commands"]:
+            button["availability_template"] = "offline"
+        client.publish(f"{prefix}/button/srne_{key}/config",json.dumps(button),retain=True)
 
     logging.info("HA auto-discovery publicat.")
 
 
-def handle_cmd(mb: ModbusRTU, topic: str, payload: str):
-    cmd = topic.rsplit("/", 1)[-1]
-    try:
-        val = float(payload)  # HA number may send e.g. "1.0"
-    except ValueError:
-        logging.warning("Valoare invalidă pentru %s", cmd)
-        return
-    buttons = {"power_on": (0xDF00, 1), "power_off": (0xDF00, 0),
-               "clear_stats": (0xDF02, 0xBB), "clear_faults": (0xDF02, 0xCC),
-               "equalize": (0xDF0D, 1)}
-    if cmd in buttons and val == 1:
-        mb.write_register(*buttons[cmd])
-    elif cmd == "output_priority" and val in range(3):
-        mb.write_register(0xE204, int(val))
-    elif cmd == "chg_source" and val in range(4):
-        mb.write_register(0xE20F, int(val))
-    elif cmd == "power_onoff" and val in (0, 1):
-        mb.write_register(0xDF00, int(val))
+# Old service topics remain available, but opting in to edit the panel does
+# NOT implicitly enable loss of power, equalization or erasing energy totals.
+BUTTON_WRITES = {"clear_faults": (0xDF02, 0xCC), "clear_stats": (0xDF02, 0xBB),
+                 "power_on": (0xDF00, 1), "power_off": (0xDF00, 0), "equalize": (0xDF0D, 1)}
+SERVICE_COMMANDS = {"clear_stats", "power_on", "power_off", "power_onoff", "equalize"}
+
+
+def command_value(key, payload, cfg):
+    if key in SERVICE_COMMANDS and not cfg["allow_service_commands"]:
+        raise ValueError("Comenzile de service sunt blocate în configurare")
+    if key in BY_COMMAND:
+        return BY_COMMAND[key].decode_command(payload)
+    if key in LIMIT_BY_COMMAND:
+        return LIMIT_BY_COMMAND[key].decode_command(payload, cfg)
+    if key in (*BUTTON_WRITES, "sync_clock") and payload == "1":
+        return 1
+    if key == "power_onoff" and payload in ("0", "1"):
+        return int(payload)
+    raise ValueError("Comandă sau valoare nepermisă")
+
+
+@dataclass(frozen=True)
+class Request:
+    key: str
+    value: int
+    generation: int
+    deadline: float
+
+
+def read_setting(mb, register):
+    # Use the same short blocks that work during polling, not an untested
+    # read spanning reserved registers or a value cached from an earlier poll.
+    block = ("battery_model" if register == 0xE001 else
+             "inverter_output" if register < 0xE20A else "inverter_charging")
+    start, count = BLOCKS[block]
+    regs = mb.read_registers(start, count)
+    return regs[register - start] if regs and len(regs) == count else None
+
+
+def change_setting(mb, setting, target, permitted):
+    reg = setting.register
+    current = read_setting(mb, reg)
+    enum = setting.command in BY_COMMAND
+    def allowed(raw):
+        return raw in setting.options if enum else raw is not None and 0 <= raw <= 2000
+    def display(raw):
+        return setting.options[raw] if enum else f"{raw / 10:g} A"
+    if not allowed(current):
+        return f"Meniu {setting.number}: valoare curentă necitită/nesuportată; nu am scris."
+    if current == target:
+        return f"Meniu {setting.number}: deja {display(current)} (citit, fără scriere)."
+    if not permitted():
+        return "Comandă expirată sau conexiune schimbată; nu am scris."
+    ack = mb.write_register(reg, target)
+    observed = read_setting(mb, reg)  # also after missing ACK: the write may have taken effect
+    if ack and observed == target:
+        return f"Meniu {setting.number}: verificat prin recitire — {display(target)}."
+    actual = display(observed) if allowed(observed) else "necunoscută"
+    why = "ACK, dar valoarea nu corespunde" if ack else mb.last_write_error
+    return f"Meniu {setting.number}: neconfirmat ({why}); valoare recitită: {actual}."
+
+
+def perform_command(mb, bridge, request, records):
+    """Only called by the serial owner; never perform I/O on Paho's thread."""
+    key, value = request.key, request.value
+    permitted = lambda: bridge.permits(request)
+    if not permitted():
+        bridge.report("Comandă expirată sau legătură indisponibilă; nu am scris.")
+        return records
+    setting = BY_COMMAND.get(key) or LIMIT_BY_COMMAND.get(key)
+    if setting is not None:
+        message = change_setting(mb, setting, value, permitted)
+    elif key == "sync_clock":
+        message = mb.sync_rtc(permitted)
     else:
-        logging.warning("Comandă sau valoare nepermisă: %s", cmd)
+        if key == "equalize":
+            battery = mb.read_registers(*BLOCKS["battery_model"])
+            if not battery or battery[4] not in (1, 2) or read_setting(mb, 0xE206) != 1:
+                bridge.report("Egalizare refuzată: necesită profil SLD/FLD și egalizare deja activată.")
+                return records
+        if not permitted():
+            bridge.report("Comandă expirată; nu am scris.")
+            return records
+        reg, word = (0xDF00, value) if key == "power_onoff" else BUTTON_WRITES[key]
+        ack = mb.write_register(reg, word)
+        message = f"{key}: " + ("ACK primit" if ack else f"neconfirmat ({mb.last_write_error})")
+        if key == "clear_faults":
+            # DF02=CC clears history only. Never set the current alarm to OFF,
+            # nor assume an empty history from just an echo of our request.
+            records = read_fault_records(mb)
+            status = "ACK primit" if ack else mb.last_write_error
+            history = ("ștergere neverificată: istoric necitit" if records is None else
+                       f"istoricul nu este gol: {len(records)} înregistrări" if records else "istoric gol, verificat prin recitire")
+            message = f"Ștergere istoric: {status}; {history}."
+    bridge.report(message)
+    return records
 
 
 class MqttBridge:
-    def __init__(self, cfg, mb):
+    def __init__(self, cfg):
         self.cfg = cfg
-        self.mb = mb
+        self.sample = (0, {})
+        self.last_result = None
+        self.menu = catalog(cfg)
         self.base = cfg["mqtt_topic_prefix"]
         self.availability = f"{self.base}/availability"
         self.discovery_pending = Event()
         self.ready_for_commands = Event()
+        self.pending = Queue(maxsize=1)
+        self.generation = 0
         c = self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="srne_invertor_addon")
         if cfg["mqtt_user"]:
             c.username_pw_set(cfg["mqtt_user"], cfg["mqtt_password"])
@@ -820,31 +890,84 @@ class MqttBridge:
         logging.warning("MQTT: broker inaccesibil la %s:%s; reîncerc.",
                         self.cfg["mqtt_host"], self.cfg["mqtt_port"])
 
+    def disarm(self):
+        self.ready_for_commands.clear()
+        self.generation += 1
+        try:
+            cancelled = self.pending.get_nowait()
+            self.report(f"{cancelled.key}: comandă anulată la schimbarea conexiunii; nu am scris.")
+        except Empty:
+            pass
+
     def on_connect(self, client, userdata, flags, reason_code, properties):
+        self.disarm()
         if reason_code != 0:
             logging.error("MQTT FAIL: %s (verifică brokerul și autentificarea)", reason_code)
             return
         logging.info("MQTT OK: %s:%s", self.cfg["mqtt_host"], self.cfg["mqtt_port"])
-        self.ready_for_commands.clear()
         client.publish(self.availability, "offline", qos=1, retain=True)
         self.discovery_pending.set()
         if not self.cfg["read_only"]:
             client.subscribe(f"{self.base}/cmd/+")
 
     def on_disconnect(self, client, userdata, disconnect_flags, reason_code, properties):
-        self.ready_for_commands.clear()
+        self.disarm()
         logging.info("MQTT deconectat: %s", reason_code)
+
+    def report(self, message):
+        logging.info("Comandă: %s", message)
+        self.last_result = f"{datetime.now():%H:%M:%S} — {message}"
+        if self.client.is_connected():
+            self.client.publish(f"{self.base}/command_result", self.last_result, retain=False)
 
     def on_message(self, client, userdata, msg):
         if self.cfg["read_only"] or msg.retain or not self.ready_for_commands.is_set():
-            logging.warning("Comandă ignorată (read_only, mesaj retained sau invertor neconfirmat)")
+            logging.warning("Comandă ignorată (read_only, mesaj retained sau profil neconfirmat)")
             return
         try:
-            handle_cmd(self.mb, msg.topic, msg.payload.decode("ascii"))
-        except (UnicodeError, OSError, TTYError) as exc:
-            logging.warning("Comandă neconfirmată: %s", exc)
+            if len(msg.payload) > 160:
+                raise ValueError("Mesaj de comandă prea lung")
+            key = msg.topic.removeprefix(f"{self.base}/cmd/")
+            self.submit(key, msg.payload.decode("utf-8").strip())
+        except (ValueError, RuntimeError) as exc:
+            self.report(str(exc))
+
+    def fresh_sample(self):
+        at, data = self.sample
+        return data if time.monotonic() - at < self.cfg["poll_interval"] + 20 else {}
+
+    def writable(self):
+        return (not self.cfg["read_only"] and self.ready_for_commands.is_set() and self.client.is_connected()
+                and bool(self.fresh_sample().get("panel_writable")))
+
+    def snapshot(self):
+        return {"data": self.fresh_sample(), "menu": self.menu, "writable": self.writable(),
+                "mqtt": self.client.is_connected(), "result": self.last_result}
+
+    def submit(self, key, payload):
+        generation = self.generation
+        if not self.writable():
+            raise RuntimeError("Scrieri blocate: verifică modul de acces, profilul, USB și MQTT.")
+        value = command_value(key, payload, self.cfg)
+        try:
+            self.pending.put_nowait(Request(key, value, generation, time.monotonic() + 15))
+        except Full:
+            raise RuntimeError("Altă comandă așteaptă deja.") from None
+
+    def permits(self, request):
+        return self.writable() and self.generation == request.generation and time.monotonic() < request.deadline
+
+    def wait_command(self, timeout):
+        try:
+            return self.pending.get(timeout=timeout)
+        except Empty:
+            return None
 
     def publish(self, data, product_info):
+        data["panel_writable"] = not self.cfg["read_only"] and supported_profile(product_info)
+        data["panel_access"] = ("Doar citire" if self.cfg["read_only"] else "Scrieri permise" if data["panel_writable"]
+                                else "Doar citire: profil model/firmware neconfirmat")
+        self.sample = (time.monotonic(), dict(data))
         if not self.client.is_connected():
             logging.warning("Citire Modbus OK, dar MQTT neconectat")
             return
@@ -853,11 +976,14 @@ class MqttBridge:
             publish_discovery(self.client, self.cfg, product_info)
         self.client.publish(f"{self.base}/state", json.dumps(data), retain=False)
         self.client.publish(self.availability, "online", qos=1, retain=True)
-        if product_info.get("serial_number") and not self.cfg["read_only"]:
+        if data["panel_writable"]:
             self.ready_for_commands.set()
+        else:
+            self.ready_for_commands.clear()
 
     def offline(self):
-        self.ready_for_commands.clear()
+        self.sample = (0, {})
+        self.disarm()
         self.discovery_pending.set()
         if self.client.is_connected():
             self.client.publish(self.availability, "offline", qos=1, retain=True)
@@ -868,81 +994,75 @@ class MqttBridge:
         self.client.loop_stop()
 
 
-FAULT_READ_INTERVAL = 86400
-
-
-def add_battery_energy(data):
-    # No invented zero for a failed totals read, or nominal guess before P05.
-    if not (data.get("bat_float_chg_volt_v", 0) > 0 and data.get("bat_over_dischg_volt_v", 0) > 0
-            or data.get("bat_type_code") in BAT_TYPE_VNOM or data.get("bat_nominal_volt_v", 0) > 0):
-        return
-    v_ref, _ = compute_bat_v_ref(data)
-    data["battery_v_ref_v"] = v_ref
-    for key in ("battery_charge_total", "battery_discharge_total"):
-        if f"{key}_ah" in data:
-            data[f"{key}_kwh"] = round(data[f"{key}_ah"] * v_ref / 1000, 2)
-
-
 def poll_session(mb, bridge, cfg):
     product_info = None
     slow_data = {}
+    battery_energy = BatteryEnergy()
     fault_records = None
     next_slow = next_fault = 0
-    rtc_checked = None
+    previous_codes = None
 
     while True:
         start = time.monotonic()
-        # Probe DC first: a missing inverter must not trigger a fault scan,
-        # fallback device discovery, an RTC write or an "online" status.
-        data = read_fast(mb)
+        data = read_fast(mb, retry_dc=product_info is not None)
         if data is None:
             raise serial.SerialException("Fără date FC03 la 0x0100; verifică portul USB-B, adresa și masterul unic")
         logging.info("FC03 OK: SOC=%s%% Vbat=%s V, PV=%s V", data["battery_soc"],
                      data["battery_voltage"], data["pv_voltage"])
-        if product_info is None:
-            product_info = read_product_info(mb)
-        elif not product_info.get("serial_number"):
-            regs = mb.read_registers(0x0035, 20)
-            if regs:
-                product_info["serial_number"] = _dec_str(regs)
+        if product_info is None or not all(product_info.get(k) for k in ("serial_number", "model_code", "fw_app_version")):
+            updated = {**(product_info or {}), **{k: v for k, v in read_product_info(mb).items() if v}}
+            if updated != product_info:
+                bridge.discovery_pending.set()
+            product_info = updated
         if not product_info.get("serial_number"):
             logging.warning("Serie necitită (0x0035): amân discovery, reîncerc; continui telemetria.")
 
         data.update(product_info)
         data.update(slow_data)
-        add_battery_energy(data)
-        if fault_records is not None:
-            data["fault_count"] = len(fault_records)
-            if fault_records:
-                data["latest_fault_desc"] = fault_records[-1]["desc"]
-                data["latest_fault_time"] = fault_records[-1]["time"]
+        data.update(read_panel(mb))
+        battery_energy.apply(data)
+        data.update(history_state(fault_records))
         bridge.publish(data, product_info)
 
         # Optional history and settings must not delay the first live sample.
         if start >= next_slow:
-            slow_data.update(read_slow(mb))
-            next_slow = start + cfg["slow_poll_interval"]
-        if start >= next_fault:
+            slow_data = read_slow(mb, data)
+            delay = cfg["slow_poll_interval"]
+            if supported_profile(product_info) and not {"bat_float_chg_volt_v", "bat_over_dischg_volt_v"} <= slow_data.keys():
+                delay = min(delay, 60)  # don't wait an hour to establish Vref after a transient P05 timeout
+            next_slow = time.monotonic() + delay
+        codes = data.get("fault_codes_raw")
+        changed = codes is not None and codes != previous_codes
+        if codes is not None:
+            previous_codes = codes
+        if start >= next_fault or changed:
             fault_records = read_fault_records(mb)
-            next_fault = start + FAULT_READ_INTERVAL
-        now = datetime.now()
-        if (not cfg["read_only"] and product_info.get("serial_number") and
-                (now.hour, now.minute) == (0, 5) and rtc_checked != now.date()):
-            rtc_checked = now.date()
-            mb.sync_rtc()
-        time.sleep(max(0, start + cfg["poll_interval"] - time.monotonic()))
+            next_fault = start + (cfg["slow_poll_interval"] if fault_records is not None else 60)
+
+        request = bridge.wait_command(max(0, start + cfg["poll_interval"] - time.monotonic()))
+        if request is not None:
+            try:
+                fault_records = perform_command(mb, bridge, request, fault_records)
+            except (OSError, TTYError):
+                bridge.report("Legătură serială pierdută. Comanda nu este confirmată și nu se retrimite.")
+                raise
+            if request.key == "clear_faults" and fault_records is None:
+                next_fault = 0
+            # Poll immediately: selectors, counters and active faults reflect
+            # new reads, never the desired payload or a stale slow-poll cache.
 
 
 def main():
     cfg = load_config()
     logging.basicConfig(level=cfg["log_level"], stream=sys.stdout,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    logging.info("SRNE Invertor Modbus v3.1.0 | port=%s baud=%s 8N1 slave=%s read_only=%s | state=%s/state",
+    logging.info("SRNE Invertor Modbus v3.2.0 | port=%s baud=%s 8N1 slave=%s read_only=%s | state=%s/state",
                  cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], cfg["read_only"], cfg["mqtt_topic_prefix"])
     mb = ModbusRTU(cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], read_only=cfg["read_only"])
-    bridge = MqttBridge(cfg, mb)
-    bridge.start()
+    bridge = MqttBridge(cfg)
+    panel_server = start_ingress(bridge)
     try:
+        bridge.start()
         while True:
             try:
                 mb.connect()
@@ -955,6 +1075,8 @@ def main():
             time.sleep(15)
     finally:
         bridge.stop()
+        panel_server.shutdown()
+        panel_server.server_close()
 
 
 if __name__ == "__main__":

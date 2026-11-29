@@ -103,17 +103,14 @@ BATTERY_TYPE = {0:"User define",1:"SLD",2:"FLD",3:"GEL",
     7:"LiFePO4 x7",8:"LiFePO4 x8",9:"LiFePO4 x9",
     10:"Ternary x7",11:"Ternary x8",12:"Ternary x13",13:"Ternary x14"}
 CHARGE_STATE = {0:"Off",1:"Quick charge",2:"Const voltage",4:"Float",6:"Li activate",8:"Full"}
-MACHINE_STATE = {0:"Init",1:"Standby",2:"AC power",3:"Inverter",4:"AC power",5:"Inverter",
+MACHINE_STATE = {0:"Power-on delay",1:"Standby",2:"Initialization",3:"Soft start",4:"AC power",5:"Inverter",
     6:"Inv->AC",7:"AC->Inv",8:"Bat activate",9:"Manual shutdown",10:"Fault"}
-OUTPUT_PRIORITY = {0:"Solar",1:"Line",2:"SBU",3:"Solar only/Off-grid"}
+OUTPUT_PRIORITY = {0:"Solar",1:"Line",2:"SBU",}
 CHG_SOURCE = {0:"PV prio (AC backup)",1:"AC prio (PV backup)",2:"Hybrid (PV prio)",3:"PV only"}
 PRODUCT_TYPE = {0:"Domestic ctrl",1:"Street light",3:"Grid-connected",4:"All-in-one solar",5:"Off-grid"}
-FAULT_CODES = {1:"Bat overvoltage",2:"Bat undervoltage",3:"Bat discharge overcurrent",
-    4:"Load short",5:"Bat overtemp",6:"Bat undertemp",7:"Inv overvoltage",8:"Inv undervoltage",
-    9:"Inv overcurrent",10:"Bus overvoltage",11:"Bus undervoltage",12:"Inv overload",
-    13:"Fan fault",14:"PV overvoltage",15:"PV overcurrent",16:"Bat reverse",
-    17:"Bat temp sensor",18:"Inv output short",19:"Grid overvolt",20:"Grid undervolt",
-    21:"Grid overfreq",22:"Grid underfreq",23:"Output inconsistency",24:"Output imbalance"}
+# Same fault text as the running add-on (panel.py needs only stdlib).
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "ha-srne-modbus", "app"))
+from panel import FAULTS as FAULT_CODES
 
 def scan_p00(ser, addr):
     p(); p("="*65); p("  P00 - PRODUCT INFORMATION (0x000A-0x0048)"); p("="*65)
@@ -244,7 +241,7 @@ def scan_p05(ser, addr):
     if s=="ok":
         bat_v=r[3]; vf=bat_v/12.0 if bat_v>0 else 2.0
         p(f"  [E000] Reserved:           {r[0]}")
-        p(f"  [E001] PvChgCurrMax:       {r[1]} A")
+        p(f"  [E001] PvChgCurrMax:       {r[1]*0.1:.1f} A")
         p(f"  [E002] BatNomCap:          {r[2]} Ah")
         p(f"  [E003] BatNomVolt:         {bat_v} V")
         p(f"  [E004] BatType:            {r[4]} = {BATTERY_TYPE.get(r[4],f'?({r[4]})')}")

@@ -1,5 +1,14 @@
 # Changelog — SRNE Invertor Modbus HA Addon
 
+## [3.2.0] — 2026-11-29
+
+- Panou LCD în română prin Ingress HA (butonul **Deschide interfața web**). Blocuri AC, panouri, baterie, protecții, erori și energie. Nume cu `_NN`, opțiuni cu marcajul de pe LCD, valori citite separat de cele solicitate. Fără configurare de dashboard și fără port expus în LAN.
+- Selectoare MQTT și limite cu stare reală. Comenzi permise doar pentru profilul identificat, serializate, expirabile și verificate prin recitire. `read_only` implicit; plafoane pentru `_07`/`_28`/`_36` inițial zero. Service cu opt-in separat, fără egalizare pe litiu. Sincronizarea ceasului numai la cerere.
+- Decodare corectată pentru codurile active (0204–0207) și traduceri în română. Istoric P10 distinct, în ordine cronologică după RTC valid. Ștergere numai istoric, confirmare în panou, recitire a sloturilor; o citire incompletă nu valorează „zero”.
+- Corecții la scala E001, stările 2/3 ale mașinii, PF la 0 VA și confirmările Modbus fragmentate. Datele lente absente nu se completează cu praguri vechi sau nominale presupuse.
+- SOC, Vref și energia bateriei din Ah sunt identificate ca estimări. Vref este fixată per serie în datele persistente ale add-on-ului, pentru a nu rescrie artificial totalul istoric la schimbarea setărilor. Energia PV și a sarcinii rămân contoare raportate.
+- Actualizare în loc din 3.0.1, fără schimbarea slug-ului, a topologiei sau a ID-urilor vechi. Nu repară retroactiv statisticile HA deja înregistrate. [Ghidul panoului](PANEL.md).
+
 ## [3.1.0] — 2026-11-29
 
 - Actualizare în loc pentru `srne_invertor`: repository.yaml la rădăcină și director de add-on; aceleași prefixe/ID-uri de entități ca în 3.0.1.

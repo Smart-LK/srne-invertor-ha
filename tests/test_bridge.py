@@ -8,12 +8,13 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ha-srne-modbus" / "app"))
 import inverter_mqtt as srne
+
+PROFILE = {"serial_number": "SN-TEST", "model_code": 21, "fw_app_version": 6.64}
 
 
 class ModbusTests(unittest.TestCase):
@@ -84,7 +85,7 @@ class BridgeTests(unittest.TestCase):
         self.mb = Mock(spec=srne.ModbusRTU)
         self.enterContext(patch.object(srne.mqtt, "Client", return_value=self.client))
         self.cfg = srne.DEFAULTS | {"serial_port": "unused"}
-        self.bridge = srne.MqttBridge(self.cfg, self.mb)
+        self.bridge = srne.MqttBridge(self.cfg)
 
     def connect(self):
         self.client.on_connect(self.client, None, {}, 0, None)
@@ -105,17 +106,15 @@ class BridgeTests(unittest.TestCase):
         sample = {"battery_soc": 70, "battery_voltage": 28.7, "pv_voltage": 312}
         self.connect()
         self.enterContext(patch.object(srne, "read_fast", side_effect=[sample.copy(), sample.copy(), None]))
-        self.enterContext(patch.object(srne, "read_product_info", return_value={}))
+        info = self.enterContext(patch.object(srne, "read_product_info", side_effect=[{}, PROFILE]))
+        self.enterContext(patch.object(srne, "read_panel", return_value={}))
         self.enterContext(patch.object(srne, "read_slow", return_value={"bat_nominal_volt_v": 24}))
         self.enterContext(patch.object(srne, "read_fault_records", return_value=None))
         self.enterContext(patch.object(srne.time, "sleep"))
-        # Exercise the daily RTC branch even though we have a valid serial by poll two.
-        clock = self.enterContext(patch.object(srne, "datetime"))
-        clock.now.return_value = datetime(2026, 11, 29, 0, 5)
-        self.mb.read_registers.return_value = list(b"SN-TEST")
+        self.enterContext(patch.object(self.bridge, "wait_command", return_value=None))
         with self.assertRaises(srne.serial.SerialException):
             srne.poll_session(self.mb, self.bridge, self.cfg)
-        self.mb.read_registers.assert_called_once_with(0x0035, 20)
+        self.assertEqual(info.call_count, 2)
         self.mb.sync_rtc.assert_not_called()
         deliveries = self.client.publish.call_args_list
         state_calls = [c for c in deliveries if c.args[0] == "srne/state"]
@@ -165,20 +164,31 @@ class BridgeTests(unittest.TestCase):
         self.client.subscribe.assert_called_once_with("srne/cmd/+")
         self.client.on_message(self.client, None, msg)
         self.mb.write_register.assert_not_called()
-        self.bridge.publish({}, {"serial_number": "SN-TEST"})
+        self.bridge.publish({}, {**PROFILE, "fw_app_version": 6.63})
+        self.client.on_message(self.client, None, msg)
+        self.assertIsNone(self.bridge.wait_command(0))
+        self.bridge.publish({}, PROFILE)
         msg.retain = True
         self.client.on_message(self.client, None, msg)
-        self.mb.write_register.assert_not_called()
+        self.assertIsNone(self.bridge.wait_command(0))
         msg.retain = False
         self.client.on_message(self.client, None, msg)
+        self.mb.write_register.assert_not_called()  # not on Paho's thread
+        request = self.bridge.wait_command(0)
+        self.mb.read_registers.side_effect = [[0] * 10, [0] * 4 + [1] + [0] * 5]
+        srne.perform_command(self.mb, self.bridge, request, [])
         self.mb.write_register.assert_called_once_with(0xE204, 1)
+        self.assertIn("verificat prin recitire", self.bridge.last_result)
+        self.assertIn("(UTI)", self.bridge.last_result)
         self.bridge.offline()
         self.client.on_message(self.client, None, msg)
-        self.mb.write_register.assert_called_once()
+        self.assertIsNone(self.bridge.wait_command(0))
+        self.assertFalse(self.bridge.snapshot()["writable"])
 
     def test_usb_unplug_during_read_reopens_same_port(self):
         self.enterContext(patch.object(srne, "load_config", return_value=self.cfg))
         make_serial = self.enterContext(patch.object(srne, "ModbusRTU", return_value=self.mb))
+        self.enterContext(patch.object(srne, "start_ingress"))
         bridge = self.enterContext(patch.object(srne, "MqttBridge")).return_value
         self.enterContext(patch.object(srne.time, "sleep"))
         self.mb.read_registers.side_effect = srne.TTYError(5, "Input/output error")
@@ -191,13 +201,28 @@ class BridgeTests(unittest.TestCase):
         bridge.stop.assert_called_once()
 
     def test_derived_energy_requires_real_totals_and_settings(self):
-        data = {"battery_charge_total_ah": 100}
-        srne.add_battery_energy(data)
-        self.assertNotIn("battery_charge_total_kwh", data)
-        data.update(bat_float_chg_volt_v=31.6, bat_over_dischg_volt_v=27.0)
-        srne.add_battery_energy(data)
-        self.assertEqual(data["battery_charge_total_kwh"], 2.93)
-        self.assertNotIn("battery_discharge_total_kwh", data)
+        with tempfile.TemporaryDirectory() as folder:
+            reference = srne.BatteryEnergy(Path(folder))
+            data = dict(PROFILE, battery_charge_total_ah=26240, bat_nominal_volt_v=24)
+            reference.apply(data)
+            self.assertNotIn("battery_charge_total_kwh", data)
+            data.update(bat_float_chg_volt_v=31.6, bat_over_dischg_volt_v=24.2)
+            reference.apply(data)
+            self.assertEqual(data["battery_charge_total_kwh"], 732.10)
+            self.assertNotIn("battery_discharge_total_kwh", data)
+            # No false 0 on F034 timeout, no rescaling after threshold change or restart.
+            new = dict(PROFILE, bat_float_chg_volt_v=30.0, bat_over_dischg_volt_v=21.0)
+            new_session = srne.BatteryEnergy(Path(folder))
+            new_session.apply(new)
+            self.assertEqual(new["battery_v_ref_v"], 27.9)
+            self.assertNotIn("battery_charge_total_kwh", new)
+            new["battery_charge_total_ah"] = 26240
+            new_session.apply(new)
+            self.assertEqual(new["battery_charge_total_kwh"], 732.10)
+            next(Path(folder).glob("*.json")).write_text("{bad")
+            corrupt = dict(data); del corrupt["battery_charge_total_kwh"]
+            srne.BatteryEnergy(Path(folder)).apply(corrupt)
+            self.assertNotIn("battery_charge_total_kwh", corrupt)
 
 
 if __name__ == "__main__":

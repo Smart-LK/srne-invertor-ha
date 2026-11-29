@@ -9,7 +9,19 @@ configuration:
     name: Modbus slave ID
   read_only:
     name: Read only
-    description: Block all inverter writes, including MQTT commands and automatic RTC sync. Leave on during diagnosis.
+    description: Block all inverter writes, including MQTT commands and RTC sync. Leave on during diagnosis.
+  allow_service_commands:
+    name: Allow service commands
+    description: Additional opt-in for power, energy counter reset and lead-acid equalization. Not required to clear fault history.
+  write_limit_total_a:
+    name: Installation write ceiling for menu 07 (A)
+    description: Zero disables this write. Set only after checking the LCD, battery and inverter limits.
+  write_limit_ac_a:
+    name: Installation write ceiling for menu 28 (A)
+    description: Zero disables this write. This limits what HA can request, not the actual current setting.
+  write_limit_pv_a:
+    name: Installation write ceiling for PV menu 36 (A)
+    description: Zero disables this write. Confirm the limits on the LCD first.
   poll_interval:
     name: Live polling interval (seconds)
   slow_poll_interval:

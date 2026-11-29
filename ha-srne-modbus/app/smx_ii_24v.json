@@ -4,7 +4,7 @@
     "dc": [256, 15],
     "ac": [528, 16],
     "rtc_temperatures": [516, 31],
-    "fault_bits": [516, 4],
+    "active_fault_codes": [516, 4],
     "daily": [61484, 8],
     "totals": [61492, 8],
     "work_today": [61500, 6],

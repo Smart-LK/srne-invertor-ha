@@ -1,6 +1,6 @@
 # SRNE Invertor Modbus pentru Home Assistant OS
 
-Add-on pentru **invertor**, prin cablu: citește un Easun SMX/ISI Max II 3,6 kW / 24 V (SRNE **HF2450S80H**, APP **V6.64**) și publică senzori prin MQTT Discovery. Portul USB-B vorbește **SRNE Modbus RTU, 9600 8N1, slave 1**. Nu este Voltronic PI30/QPIGS.
+Add-on pentru **invertor**, prin cablu: citește un Easun SMX/ISI Max II 3,6 kW / 24 V (SRNE **HF2450S80H**, APP **V6.64**) și oferă un panou LCD în Home Assistant, plus senzori și comenzi prin MQTT Discovery. Portul USB-B vorbește **SRNE Modbus RTU, 9600 8N1, slave 1**. Nu este Voltronic PI30/QPIGS.
 
 ```
 HAOS pe Dell Wyse (master) ── USB-A ↔ USB-B ── invertor (slave Modbus)
@@ -11,6 +11,12 @@ HAOS pe Dell Wyse (master) ── USB-A ↔ USB-B ── invertor (slave Modbus)
 ```
 
 > ⚠️ **Portul RS485 WiFi / SmartESS al invertorului rămâne GOL.** Nu pune un al doilea master pe magistrala de monitorizare. Lasă legătura funcțională invertor ↔ JBD pe **SRNE**; Pylontech nu funcționează în configurația testată. Add-on-ul nu schimbă protocolul BMS.
+
+## Panou invertor · 3.2.0
+
+**Deschide interfața web** pe pagina add-on-ului. Meniurile sunt grupate în **AC**, **Panouri**, **Baterie** și **Protecții**; ai separat **Erori** și **Energie**. Nu trebuie să creezi un dashboard. De exemplu, `Prioritate alimentare consumatori_01` arată **Prioritate rețea (UTI)** dacă aceasta este valoarea citită. `Numai panouri (OSO)` este o alegere pentru **încărcarea bateriei** la `_06`, nu pentru `_01`.
+
+Panoul pornește în mod **doar citire**. Dacă autorizezi modificări, rezultatul distinge confirmarea prin recitire de un refuz sau timeout. Ștergerea istoricului nu resetează o alarmă activă. Energia bateriei convertită din Ah este numită **estimată**, nu măsurată. [Meniuri disponibile, limite și proveniența valorilor →](ha-srne-modbus/PANEL.md)
 
 ## Ai deja 3.0.1 și senzori „Necunoscut”?
 

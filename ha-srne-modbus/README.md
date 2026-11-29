@@ -1,7 +1,7 @@
 # SRNE Invertor Modbus — registre și entități
 
 Pentru Easun SMX/ISI Max II 3,6 kW / 24 V (HF2450S80H, APP V6.64).
-**[Instalare, configurare și diagnostic pas cu pas](DOCS.md)**.
+**[Instalare, actualizare și diagnostic](DOCS.md)** · **[Panoul LCD: meniuri, erori și estimări](PANEL.md)**.
 
 Wyse → USB A-B → invertor: SRNE Modbus RTU 9600 8N1, slave 1, un singur master. JBD ↔ invertor pe RS485/SRNE rămâne conectat; **portul WiFi/SmartESS rămâne gol**. Nu folosi Pylontech sau Voltronic PI30.
 
@@ -13,7 +13,7 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 
 | Adresa | Descriere | Scala | Nota |
 |--------|-----------|-------|------|
-| 0x0100 | SOC baterie | % | |
+| 0x0100 | SOC baterie (estimat) | % | Procent raportat de invertor; nu este recitit separat din BMS. |
 | 0x0101 | Tensiune baterie | x0.1 V | |
 | 0x0102 | Curent baterie | signed x0.1 A | neg=incarcare |
 | 0x0107 | Tensiune PV1 | x0.1 V | |
@@ -72,57 +72,19 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 ### P10 — Fault Records (F800-F9F0)
 
 32 inregistrari x 16 regs. `[0]=fault_code, [1-3]=time, [4-15]=data snapshot`.
-Citite după primul eșantion și apoi zilnic; sunt înregistrări istorice, nu neapărat faulturi active.
+Citite după primul eșantion, periodic (intervalul lent), la schimbarea alarmelor și după ștergere. Codurile **active** sunt valorile individuale de la 0204–0207, nu numărul de înregistrări P10.
 
 ---
 
-## Entitati HA publicate
+## Entități pentru Energy Dashboard
 
-### Senzori principali
+| Rol | Entitate | Sursă | HA |
+|---|---|---|---|
+| Producție PV | Energie PV Total (`pv_energy_total_kwh`) | Contor kWh F038–F039 | `energy`, `total_increasing` |
+| Consum la ieșire | Consum Sarcina Total (`load_energy_total_kwh`) | Contor kWh F03A–F03B | `energy`, `total_increasing` |
+| Baterie încărcată | Energie încărcată în baterie **(estimată)** (`battery_charge_total_kwh`) | F034–F035 în Ah × Vref / 1000 | `energy`, `total_increasing` |
+| Baterie descărcată | Energie descărcată din baterie **(estimată)** (`battery_discharge_total_kwh`) | F036–F037 în Ah × Vref / 1000 | `energy`, `total_increasing` |
 
-| Entitate | Unitate | state_class | Nota |
-|----------|---------|-------------|------|
-| SOC Baterie | % | measurement | |
-| Tensiune/Curent Baterie | V, A | measurement | |
-| Incarcare/Descarcare Bat Azi | Ah | measurement | |
-| **Incarcare Bat Total** | Ah | total_increasing | Valoare exacta |
-| **Descarcare Bat Total** | Ah | total_increasing | Valoare exacta |
-| **Incarcare Bat Total kWh** | kWh | total_increasing | **HA Energy Dashboard** |
-| **Descarcare Bat Total kWh** | kWh | total_increasing | **HA Energy Dashboard** |
-| Energie PV Azi | kWh | total_increasing | |
-| **Energie PV Total** | kWh | total_increasing | **HA Energy Dashboard** |
-| Consum Sarcina Azi | kWh | total_increasing | |
-| **Consum Sarcina Total** | kWh | total_increasing | **HA Energy Dashboard** |
-| Temp DC/AC/Trafo | °C | measurement | |
-| Stare Invertor | text | — | MachineState v1.96 |
-| Vref Bat (kWh calc) | V | diagnostic | Tensiunea folosita pt kWh |
-| Numar Faulturi | — | — | |
-| Ultimul Fault / Timp | text | — | |
+Entitățile pentru totalurile Ah rămân separate și nemodificate. Din 3.2.0, Vref este media primei perechi valide de praguri float/oprire descărcare, **fixată per invertor**, nu tensiunea instantanee a bateriei și nu o medie măsurată. La timeout al blocului de totaluri nu se publică energie falsă de 0 kWh. Numele estimărilor sunt explicite la discovery; `unique_id` rămân cele din 3.0.1 pentru continuitatea automatizărilor și a statisticilor. Nu șterge istoricul pentru a actualiza aplicația. [Exemplu în cifre și limite](PANEL.md#ce-este-măsurat-și-ce-este-estimat).
 
----
-
-## HA Energy Dashboard
-
-Pentru configurarea diagramei energetice:
-
-- **Solar panels:** `Energie PV Total` (pv_energy_total_kwh)
-- **Home consumption:** `Consum Sarcina Total` (load_energy_total_kwh)
-- **Battery charged:** `Incarcare Bat Total kWh` (battery_charge_total_kwh)
-- **Battery discharged:** `Descarcare Bat Total kWh` (battery_discharge_total_kwh)
-
-### Nota calcul kWh baterie
-
-Invertorul SRNE stocheaza energia bateriei in **Ah** (F034-F037), nu in kWh.
-Conversia se face cu tensiunea de referinta **kWh ≈ Ah × Vref / 1000**.
-
-Vref se calculeaza automat in urmatoarea ordine de prioritate:
-
-1. **Media float + over-discharge** (din registri reali E009, E00D):
-   - Este o estimare, nu o măsurare directă de energie
-   - Exemplu 9S LiFePO4: (31.6V + 27.0V) / 2 = **29.3V**
-2. **Din tipul bateriei** (N celule × V_nominala/celula):
-   - LiFePO4: 3.2V/celula, Ternary: 3.6V/celula
-   - Exemplu LiFePO4 x9: 9 × 3.2V = **28.8V**
-3. **E003 nominal** (selectia sistemului 12/24/48V) — ultimul resort
-
-Senzorul diagnostic `Vref Bat (kWh calc)` arata exact ce valoare este folosita.
+Senzorul **Rezultat comandă** și starea recitită sunt confirmarea utilă în HA, nu timestamp-ul la care a fost apăsat un buton. În mod normal, schimbările se fac din **Deschide interfața web** pe pagina add-on-ului.
