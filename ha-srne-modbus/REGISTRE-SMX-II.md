@@ -2,6 +2,8 @@
 
 Pe HF2450S80H / APP 6.64, **legenda meniului nu este valoarea citită**. Nu deducem interfața din protocolul 07, din SOC, din cablaj sau din lipsa alarmei 58. Nici „Necitit” nu înseamnă DIS. Pentru a afla ce raportează aparatul nu trebuie să modifici meniul.
 
+**Verificat și cu aplicația oficială:** în cele [două citiri iPower NT prin USB](IPOWER-NT-SMX-II.md), PC-ul a primit `E215 = 0x7FFF`, deși a afișat „Disable” și a exportat `0`. `E20A = 780` (78,0 A) și `E21B = 7` (WOW) coincid cu afișajul. Raportul include cadrele cerere/răspuns, tensiunile, ceasul, statisticile și istoricul. Pentru acest rezultat **nu trebuie repetată captura**.
+
 ## Ce a arătat proba fizică din 29 noiembrie (add-on 3.6.0)
 
 | Meniu | Observație | Ce putem spune |
@@ -18,7 +20,7 @@ Deschide **Acumulator → 32_Interfață BMS → Detalii citire FC03** și, sepa
 
 | Meniu | Cererea și interpretarea |
 |---|---|
-| **32** | FC03 `0xE214 × 2`. Contează **al doilea** cuvânt, `0xE215` (57877 zecimal). Harta **Modbus de familie** interpretează `0` = BMS dezactivat, `1` = RS485, `2` = CAN. Nu este o enumerare a opțiunilor de pe LCD-ul verificat. În 3.6.1 meniul 32 este **numai pentru citire**, inclusiv dacă E215 furnizează un cod valid: nu s-a verificat corespondența LCD → cuvânt de scriere pe acest profil. Dacă perechea nu dă un cod valid, se încearcă o singură citire `0xE215 × 1`. |
+| **32** | FC03 `E215 × 1` (57877), ca în iPower. Harta de familie interpretează `0` = BMS dezactivat, `1` = RS485, `2` = CAN, nu lista de pe LCD. `7FFF` / `FFFF` sau un cod necunoscut rămân cuvintele efectiv primite. Numai dacă lipsește cuvântul (excepție, lipsă răspuns sau cadru incomplet) se încearcă o dată `E214 × 2`; contează doar **al doilea** cuvânt. Meniul este **numai pentru citire** chiar și la un cod valid. |
 | **33** | FC03 `0xE21B × 1` (57883), indiferent de rezultatul la 32. Este un protocol selectat, nu interfața și nici o probă că există comunicație. `0` este un cod valid și aici (PACE); `7` = SRNE/WOW. |
 
 Nu se mai cere blocul `0xE214 × 8` peste pozițiile intermediare. Un răspuns `0x02` la un bloc poate însemna că **o adresă din acel bloc** nu este acceptată. Un răspuns `0x7FFF` / `0xFFFF` este un cuvânt primit, dar inutilizabil ca selecție; un alt cod în afara listei rămâne nedecodat. „Fără răspuns FC03 valid” înseamnă că nu avem nici măcar un cuvânt sau o excepție validă. Panoul arată cererea și rezultatul fiecărei încercări; nu păstrează vechea selecție la o citire eșuată și nu permite editarea fără valoare validă. Dacă lipsesc profilul sau datele USB recente, nu pretinde că registrul a refuzat citirea. Aceleași detalii sunt în `bms_reads` din mesajul curent `<prefix>/state`, cheile `32` și `33`, și în jurnal la nivel `DEBUG` (`LCD 32:` / `LCD 33:`).

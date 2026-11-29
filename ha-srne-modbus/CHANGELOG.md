@@ -1,5 +1,12 @@
 # Changelog — SRNE Invertor Modbus HA Addon
 
+## [3.6.2] — 2026-11-29
+
+- Pe baza [citirilor iPower NT pe APP 6.64](IPOWER-NT-SMX-II.md), 32 se citește direct (`E215 × 1`), independent de 33 (`E21B × 1`). Un cuvânt `7FFF` rămâne indisponibil, nu declanșează o nouă sondare și nu devine „Disable”. Perechea de compatibilitate se încearcă numai în lipsa unui cuvânt. 32 rămâne numai pentru citire.
+- Panoul distinge limita 07 de curentul măsurat la 0102. Pentru verificarea comenzilor 07/28/36 se recitește un singur registru. Scările P05 de pachet și protecțiile de scriere nu se schimbă. Exportul iPower nu se acceptă ca backup al panoului.
+- **Energie → Statisticile invertorului:** șase serii de șapte zile prin FC03, plus contoarele de azi. Valorile lipsă sunt distincte de zero. F04A/F04B sunt ore întregi. Se păstrează entitățile HA existente.
+- **Ceas și istoric P10:** anul este `2000 + YY`, ca în iPower (24 → 2024, nu 2026). Aceeași conversie la sincronizarea **explicită** protejată; nicio scriere la upgrade. Indexul AC-in bazat pe zile păstrează energia și ia o bază nouă la prima citire validă, fără a aduna intervalul de tranziție. Indexul cumulativ nu depinde de RTC. Nu s-a introdus altă comandă de ștergere.
+
 ## [3.6.1] — 2026-11-29
 
 - **07:** rezultatul comenzii distinge recitirea imediată a limitei E20A de valoarea citită la ultimul sondaj, afișată cu ora. Nu presupune că limita a rămas setată, nu rescrie și nu suprascrie citirea cu valoarea cerută sau cea transcrisă de pe LCD.

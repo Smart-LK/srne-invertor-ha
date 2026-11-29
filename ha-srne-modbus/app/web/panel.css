@@ -351,3 +351,26 @@ footer {
 #lock-mode {
   margin-top: 6px;
 }
+
+#week-series {
+  max-width: 100%;
+}
+#week-values {
+  max-width: 42rem;
+  list-style: none;
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}
+#week-values li {
+  display: grid;
+  grid-template-columns: 6rem minmax(2rem, 1fr) 6rem;
+  align-items: center;
+  gap: 0.5rem;
+}
+#week-values meter {
+  width: 100%;
+}
+#week-values strong {
+  grid-column: 3;
+  text-align: right;
+}

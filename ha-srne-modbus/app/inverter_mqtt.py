@@ -35,7 +35,7 @@ from fault_history import FaultHistory
 from grid_meter import GridImportMeter, counter32
 from lcd_parameters import LCD_BY_COMMAND, LCD_BY_NUMBER, LCDParameter, PACK_TYPES, REMOTE_NUMERIC_MENUS
 from panel import (BY_COMMAND, CURRENT_LIMITS, LIMIT_BY_COMMAND, MODEL, ON_OFF, PANEL_COMMANDS, SETTINGS,
-                   SETTINGS_BY_COMMAND, active_faults, catalog, complete_faults, decode_clock, supported_profile)
+                   SETTINGS_BY_COMMAND, active_faults, catalog, complete_faults, decode_clock, encode_clock, supported_profile)
 from panel_session import EDIT_SECONDS, PanelSession
 from panel_web import start_ingress
 from setting_result import SettingResult
@@ -286,9 +286,13 @@ class ModbusRTU:
         return "ACK primit, dar ora nu a fost confirmată prin recitire."
 
     def _write_rtc(self, dt: datetime) -> bool:
-        yy = dt.year - 2002
-        return self.write_registers(0x020C, [
-            (yy<<8)|dt.month, (dt.day<<8)|dt.hour, (dt.minute<<8)|dt.second])
+        try:
+            words = encode_clock(dt)
+        except ValueError as exc:
+            self.last_write_error = str(exc)
+            return False
+        return self.write_registers(0x020C, words)
+
 
 # --- Enums --------------------------------------------------------------------
 
@@ -363,9 +367,11 @@ def parse_p02_ac_v196(regs: list) -> dict:
 def parse_p02_old_temps(regs: list) -> dict:
     """P02 0x0204 x 31. SINGURUL mod de citire temperaturi pe HF2450S80H."""
     def r(a): return regs[a-0x0204] if 0<=a-0x0204<len(regs) else 0
-    rtc = decode_clock([r(0x020C), r(0x020D), r(0x020E)])
+    clock_words = regs[8:11]  # 020C–020E within the 0204 frame
+    rtc = decode_clock(clock_words)
     return {
-        "rtc_datetime":     rtc.isoformat() if rtc else None,
+        "rtc_datetime": rtc.isoformat() if rtc else None,
+        "rtc_words": clock_words if len(clock_words) == 3 else None,
         "temp_dc_side":     round(_s16(r(0x0220))*0.1, 1),
         "temp_ac_side":     round(_s16(r(0x0221))*0.1, 1),
         "temp_transformer": round(_s16(r(0x0222))*0.1, 1),
@@ -388,22 +394,10 @@ def parse_f034(regs: list) -> dict:
     return result
 
 
-def parse_f000_history(regs: list) -> dict:
-    def r(i): return regs[i] if i<len(regs) else 0
-    result={}; labels=["yesterday","2d_ago","3d_ago","4d_ago","5d_ago","6d_ago","7d_ago"]
-    for i,lbl in enumerate(labels):
-        result[f"pv_energy_{lbl}_kwh"] = round(r(i)*0.1, 1)
-        result[f"bat_chg_{lbl}_ah"]    = r(7+i)
-        result[f"bat_dischg_{lbl}_ah"] = r(14+i)
-    return result
-
-
-def parse_f01c_history(regs: list) -> dict:
-    def r(i): return regs[i] if i<len(regs) else 0
-    result={}; labels=["yesterday","2d_ago","3d_ago","4d_ago","5d_ago","6d_ago","7d_ago"]
-    for i,lbl in enumerate(labels):
-        result[f"load_energy_{lbl}_kwh"] = round(r(i)*0.1, 1)
-    return result
+# Relative days, not PC calendar dates. Keep the existing MQTT key names.
+WEEK_DAYS = ("yesterday", "2d_ago", "3d_ago", "4d_ago", "5d_ago", "6d_ago", "7d_ago")
+WEEK_SERIES = (("pv_energy", "kwh"), ("bat_chg", "ah"), ("bat_dischg", "ah"),
+               ("grid_charge", "ah"), ("load_energy", "kwh"), ("grid_load", "kwh"))
 
 
 def parse_f03c(regs: list) -> dict:
@@ -553,19 +547,19 @@ def read_fast(mb: ModbusRTU, retry_dc=False) -> dict | None:
 # --- Slow poll ----------------------------------------------------------------
 
 def read_slow(mb: ModbusRTU) -> dict:
-    result={}
-    r=mb.read_registers(*BLOCKS["history"])
-    if r:
-        result.update(parse_f000_history(r))
-    time.sleep(0.12)
-    r=mb.read_registers(*BLOCKS["load_history"])
-    if r:
-        result.update(parse_f01c_history(r))
-    time.sleep(0.12)
-    r=mb.read_registers(*BLOCKS["work_total"])
-    if r:
-        result["inv_work_total_h"]=r[0]; result["grid_work_total_h"]=r[1]
-    time.sleep(0.12)
+    result = {}
+    for series, unit in WEEK_SERIES:
+        words = mb.read_registers(*BLOCKS[f"{series}_history"])
+        if words and len(words) == len(WEEK_DAYS):
+            for day, raw in zip(WEEK_DAYS, words):
+                if not _is_unset(raw):
+                    result[f"{series}_{day}_{unit}"] = raw / 10 if unit == "kwh" else raw
+        time.sleep(0.12)
+    hours = mb.read_registers(*BLOCKS["work_total"])
+    if hours and len(hours) == 2:
+        for key, raw in zip(("inv_work_total_h", "grid_work_total_h"), hours):
+            if not _is_unset(raw):
+                result[key] = raw  # F04A/F04B are hours, not tenths
     return result
 
 
@@ -906,11 +900,11 @@ class Request:
 
 
 def read_setting(mb, register):
-    # Use the same short blocks that work during polling, not an untested
-    # read spanning reserved registers or a value cached from an earlier poll.
+    # Read the word again, never a cached state. The current limits and
+    # E022/E023 accept isolated iPower reads; other settings reuse poll blocks.
     if register in (0xE215, 0xE21B):
         return read_bms_menu(mb, "32" if register == 0xE215 else "33", BLOCKS).raw
-    if register in (0xE022, 0xE023):
+    if register in (0xE20A, 0xE205, 0xE001, 0xE022, 0xE023):
         regs = mb.read_registers(register, 1)
         return regs[0] if regs and len(regs) == 1 else None
     for block in ("battery_model", "battery_voltages", "battery_timers", "inverter_output", "inverter_charging"):
@@ -1299,6 +1293,7 @@ class MqttBridge:
 def poll_session(mb, bridge, cfg):
     product_info = None
     slow_data = {}
+    slow_day = None
     battery_energy = BatteryEnergy()
     grid_meter = GridImportMeter()
     backup = BackupSupply()
@@ -1323,6 +1318,12 @@ def poll_session(mb, bridge, cfg):
             logging.warning("Serie necitită (0x0035): amân discovery, reîncerc; continui telemetria.")
 
         data.update(product_info)
+        day = (data.get("rtc_datetime") or "")[:10]
+        if day and day != slow_day:
+            # The seven relative slots moved. Don't label yesterday's cached
+            # values as today's history while the next slow read is pending.
+            slow_data = {}
+            next_slow = 0
         data.update(slow_data)
         data.update(read_panel(mb))
         # Replace, never merge, the last P05 snapshot. In R/W external LCD/BMS
@@ -1358,6 +1359,7 @@ def poll_session(mb, bridge, cfg):
         # Optional history and settings must not delay the first live sample.
         if start >= next_slow:
             slow_data = read_slow(mb)
+            slow_day = day
             if not editing:
                 thresholds = read_lcd_thresholds(mb, data)
             delay = cfg["slow_poll_interval"]
@@ -1414,7 +1416,7 @@ def main():
     cfg = load_config()
     logging.basicConfig(level=cfg["log_level"], stream=sys.stdout,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    logging.info("SRNE Invertor Modbus v3.6.1 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
+    logging.info("SRNE Invertor Modbus v3.6.2 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
                  cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], cfg["read_only"], cfg["write_lock"], cfg["mqtt_topic_prefix"])
     mb = ModbusRTU(cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], read_only=cfg["write_lock"], write_guard=deny_write)
     bridge = MqttBridge(cfg)

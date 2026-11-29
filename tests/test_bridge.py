@@ -125,8 +125,8 @@ class BridgeTests(unittest.TestCase):
         self.assertNotIn("bms_reads", unidentified)  # no BMS probe before exact profile identification
         self.assertTrue(identified["profile_eligible"])
         self.assertEqual(identified["bms_reads"]["32"]["problem"], "Fără răspuns FC03 valid")
-        for request in (call(0xE214, 2), call(0xE215, 1), call(0xE21B, 1)):
-            self.assertEqual(self.mb.read_registers.call_args_list.count(request), 1)
+        bms_calls = [c for c in self.mb.read_registers.call_args_list if c.args[0] in (0xE214, 0xE215, 0xE21B)]
+        self.assertEqual(bms_calls, [call(0xE215, 1), call(0xE214, 2), call(0xE21B, 1)])
         self.assertNotIn("battery_charge_total_kwh", identified)
         configs = [c for c in deliveries if c.args[0].endswith("/config")]
         self.assertLess(deliveries.index(state_calls[0]), deliveries.index(configs[0]))

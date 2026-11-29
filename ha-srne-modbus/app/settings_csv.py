@@ -46,7 +46,7 @@ EXPLANATIONS = {
     "35": "Pragul de tensiune pentru revenire după protecția la subtensiune.",
     "37": "Pragul de tensiune pentru revenire din menținere la încărcarea boost.",
     "38": "Tensiunea AC țintă la ieșirea invertorului, nu tensiunea măsurată la intrarea AC.",
-    "39": "Data și ora citite din ceasul invertorului.",
+    "39": "RTC în convenția iPower (an = 2000 + octetul anului), nu ora PC sau HA.",
 }
 LIMIT_MEANINGS = {
     "07": "Limita totală raportată de E20A la sondaj, în amperi; nu este curentul instantaneu și nici o confirmare a păstrării unei comenzi.",
@@ -153,7 +153,10 @@ def preview_csv(text, data, cfg):
     if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Fișierul CSV depășește limita sau nu este text UTF-8.")
     reader = csv.reader(io.StringIO(text.removeprefix("\ufeff"), newline=""), delimiter=";", strict=True)
-    if next(reader, None) != HEADER:
+    header = next(reader, None)
+    if header == ["sequence", "*Address", "Name", "*Value"]:
+        raise ValueError("Export iPower NT: valorile afișate nu sunt un backup HA. Folosește CSV-ul exportat din acest panou.")
+    if header != HEADER:
         raise ValueError("Antet CSV incorect: folosește cele cinci coloane exportate, separate prin «;».")
     meta, requested = {}, {}
     for row in reader:

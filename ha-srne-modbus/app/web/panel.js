@@ -67,6 +67,7 @@ function showTab(name) {
   $("energy").hidden = name !== "Energie";
   $("transfer").hidden = name !== "Setări CSV";
   $("group").textContent = name;
+  if (name === "Energie") renderWeek();
   rows.clear();
   $("rows").replaceChildren();
   for (const item of snapshot.menu[name] || []) {
@@ -140,8 +141,15 @@ function showTab(name) {
                 : ""),
         );
     } else if (item.number === "39") {
+      r.clockInfo = el("small", null, "note");
+      label.append(r.clockInfo);
       const button = el("button", "Sincronizează ceasul…");
-      button.onclick = () => send("sync_clock", "1", "Sincronizezi ceasul invertorului cu ora add-on-ului?");
+      button.onclick = () =>
+        send(
+          "sync_clock",
+          "1",
+          `Înlocuiești ora RTC ${snapshot.data.rtc_datetime} (convenția iPower) cu ora add-on-ului?`,
+        );
       row.append(button);
       r.sync = button;
     } else row.append(el("small", "Doar afișare", "note"));
@@ -163,12 +171,14 @@ function updateRow(r) {
     // while the post-command poll is in flight; never infer a rollback here.
     r.pollTime.textContent =
       value != null && d.timestamp
-        ? `Limita E20A · sondaj ${d.timestamp.slice(0, 19).replace("T", " ")} · nu este curentul instantaneu.`
+        ? `Limita E20A · sondaj ${d.timestamp.slice(0, 19).replace("T", " ")}. Curent baterie măsurat separat (0102): ${fmt(d.battery_current, "A")}.`
         : "";
   }
   if (r.diagnostic) {
     const read = d.bms_reads?.[item.number];
     r.trace.textContent = read?.trace || "";
+    if (item.number === "32" && read?.raw === 0x7fff)
+      r.trace.textContent += " · iPower afișează «Disable» pentru acest cuvânt; nu confirmă SLA sau 485.";
     r.diagnostic.hidden = !read;
     if (value == null)
       current.textContent =
@@ -182,7 +192,11 @@ function updateRow(r) {
   if (item.number === "32" && value != null) current.textContent = `E215 · ${value}`;
   if (item.number === "33" && Number.isInteger(value))
     current.textContent = `Cod ${String(value).padStart(2, "0")}${d.bms_protocol_name && !d.bms_protocol_name.startsWith("protocol ") ? " · " + d.bms_protocol_name : ""}`;
-  if (r.sync) r.sync.disabled = !snapshot.writable || value == null;
+  if (r.sync) {
+    r.sync.disabled = !snapshot.writable || value == null;
+    const raw = d.rtc_words?.map((word) => word.toString(16).toUpperCase().padStart(4, "0")).join(" / ");
+    r.clockInfo.textContent = raw ? `020C–020E: ${raw} · an în convenția iPower (2000 + YY).` : "";
+  }
   if (!input) return;
   const reason =
     item.blocked ||
@@ -210,6 +224,32 @@ function updateRow(r) {
       ? `${fmt(Number(input.min))}–${fmt(Number(input.max), item.unit)} · pas ${fmt(item.step)}${input.inputMode === "decimal" ? " · punct sau virgulă" : ""}`
       : "");
 }
+
+function renderWeek() {
+  const series = $("week-series").selectedOptions[0];
+  const { unit, today } = series.dataset;
+  const days = Array.from({ length: 8 }, (_, i) => {
+    const ago = 7 - i;
+    const label = ago === 0 ? "Azi" : ago === 1 ? "Ieri" : `Acum ${ago} zile`;
+    const key =
+      ago === 0 ? today : `${series.value}_${ago === 1 ? "yesterday" : `${ago}d_ago`}_${unit.toLowerCase()}`;
+    return [label, snapshot.data[key]];
+  });
+  const max = Math.max(1, ...days.map(([, value]) => value ?? 0));
+  $("week-values").replaceChildren(
+    ...days.map(([label, value]) => {
+      const row = el("li");
+      const bar = el("meter");
+      bar.max = max;
+      bar.value = value ?? 0;
+      bar.hidden = value == null;
+      bar.setAttribute("aria-hidden", "true");
+      row.append(el("span", label), bar, el("strong", fmt(value, unit)));
+      return row;
+    }),
+  );
+}
+$("week-series").onchange = renderWeek;
 
 function duration(seconds) {
   if (seconds == null) return "durată necunoscută";
@@ -338,6 +378,7 @@ function render() {
     $(id).replaceChildren(
       ...list.flatMap(([label, key, unit]) => [el("dt", label), el("dd", fmt(d[key], unit))]),
     );
+  if (group === "Energie") renderWeek();
   values("counters", [
     ["Sarcină alimentată din rețea", "neighbor_load_kwh", "kWh"],
     ["Încărcare din rețea (estimată)", "neighbor_charge_kwh", "kWh"],
@@ -347,6 +388,8 @@ function render() {
     ["Descărcare acumulator", "battery_discharge_total_ah", "Ah"],
     ["Energie încărcată (estimată)", "battery_charge_total_kwh", "kWh"],
     ["Energie descărcată (estimată)", "battery_discharge_total_kwh", "kWh"],
+    ["Timp total pe invertor", "inv_work_total_h", "h"],
+    ["Timp total pe rețea", "grid_work_total_h", "h"],
   ]);
   values("conversion-values", [
     ["Încărcare din rețea", "neighbor_charge_ah", "Ah"],
@@ -385,7 +428,7 @@ $("clear").onclick = () =>
   send(
     "clear_faults",
     "1",
-    "Ștergi definitiv istoricul erorilor din invertor? Alarmele active și contoarele de energie nu se șterg.",
+    "Soliciți ștergerea definitivă a istoricului? Verificăm efectul prin recitire; un ACK nu confirmă ștergerea. Alarmele active și contoarele nu se șterg.",
   );
 async function setMode(write) {
   if (

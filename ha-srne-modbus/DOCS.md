@@ -30,11 +30,13 @@ Pentru ajutor sunt suficiente: calea USB aleasă, versiunea add-on-ului, 20–30
 
 ## 2. Actualizare în loc sau instalare nouă
 
-Folosește magazinul HAOS, **nu** copii în `/addons`. URL: `https://github.com/Smart-LK/srne-invertor-ha`. Dacă ai deja acest repo, reîncarcă magazinul / caută actualizări și alege **Actualizare la 3.6.1** cu backup. Nu schimba URL-ul depozitului sau calea USB care funcționează. Slug-ul rămâne `srne_invertor`; nu schimba prefixele existente. Pentru instalare nouă: **Magazin → ⋮ → Depozite → adaugă URL → SRNE Invertor Modbus → Instalează**.
+Folosește magazinul HAOS, **nu** copii în `/addons`. URL: `https://github.com/Smart-LK/srne-invertor-ha`. Dacă ai deja acest repo, fă backup inclusiv la datele add-on-ului și alege **Actualizare** când 3.6.2 apare în magazin. Nu schimba URL-ul depozitului sau calea USB care funcționează. Slug-ul rămâne `srne_invertor`; nu schimba prefixele existente. Pentru instalare nouă: **Magazin → ⋮ → Depozite → adaugă URL → SRNE Invertor Modbus → Instalează**.
+
+**Prima probă 3.6.2:** lasă `write_lock: true`. La **Acumulator**, 32 poate arăta `0x7FFF` și 33 `07 · SRNE/WOW` în același timp; 07 este limita, nu măsurătoarea 0102. În **Energie** verifică seriile după primul sondaj lent. În **Erori** folosește **Recitește istoricul (fără ștergere)**. La **39**, un an brut 24 apare acum ca 2024, inclusiv în datele P10. Actualizarea nu reglează ceasul; nu activa R/W ca să faci această probă. La revenirea la versiunea veche restaurează și backup-ul de date, în special pentru contorul AC-in zilnic.
 
 **Important:** 3.0.1 a conținut credențiale MQTT implicite publice. Dacă le-ai folosit, schimbă parola la sursă (contul folosit de Mosquitto) și în toți clienții care folosesc acel cont. Actualizarea codului **nu** schimbă parola brokerului sau opțiunile deja salvate. Folosește propriul cont MQTT; nu lăsa credențialele în repo sau jurnale.
 
-| Opțiune (3.6.1) | Alegere pentru prima probă |
+| Opțiune (3.6.2) | Alegere pentru prima probă |
 |---|---|
 | `serial_port` | Calea reală identificată la pasul 1; obligatorie la o instalare nouă. |
 | `baud_rate`, `modbus_address` | `9600`, `1`. `modbus_address` este slave ID și păstrează numele din 3.0.1. 8 biți, fără paritate, 1 stop. |

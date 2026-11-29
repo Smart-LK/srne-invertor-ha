@@ -99,15 +99,13 @@ class PanelTests(unittest.TestCase):
                     mb.write_register.assert_called_once_with(0xE20F, 3)
                     self.assertEqual(mb.read_registers.call_args_list, [call(0xE20A, 10)] * 2)
 
-    def test_current_changes_read_correct_block_including_pv(self):
+    def test_current_changes_read_isolated_ipower_words(self):
         for s in panel.CURRENT_LIMITS:
-            block = {"07": (0xE20A, 10), "28": (0xE200, 10), "36": (0xE000, 5)}[s.number]
-            old, new = [0] * block[1], [0] * block[1]
-            old[s.register - block[0]] = 100; new[s.register - block[0]] = 150
-            mb = Mock(); mb.read_registers.side_effect = [old, new]; mb.write_register.return_value = True
+            register = {"07": 0xE20A, "28": 0xE205, "36": 0xE001}[s.number]
+            mb = Mock(); mb.read_registers.side_effect = [[100], [150]]; mb.write_register.return_value = True
             self.assertIn("15 A", app.change_setting(mb, s, 150, lambda: True).message)
-            self.assertEqual(mb.read_registers.call_args_list, [call(*block)] * 2)
-            mb.write_register.assert_called_once_with(s.register, 150)
+            self.assertEqual(mb.read_registers.call_args_list, [call(register, 1)] * 2)
+            mb.write_register.assert_called_once_with(register, 150)
 
     def test_transient_timeout_only_retries_dc_and_does_not_invent_other_blocks(self):
         mb = Mock(); mb.read_registers.side_effect = [None, [0]*15, None, None, None, None, None, None]

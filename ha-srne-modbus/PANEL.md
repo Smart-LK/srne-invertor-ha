@@ -36,7 +36,7 @@ Scrierile necesită serie citită, **cod model 21 + APP 6.64**, date seriale rec
 | 32, 33 | Interfață și protocol BMS | LCD 32 observat: **SLA / 485**. E215: numai citire, cu hartă Modbus de familie separată; în teren a dat `0x7FFF`, nu o selecție. 33: E21B `0x0007` = SRNE/WOW. Nu schimba protocolul pentru a testa interfața. |
 | 35, 37 | Revenire după subtensiune / revenire la boost | E00B / E00A, 0,2 V¹ |
 | 38 | Tensiune de ieșire AC configurată (nu cea măsurată) | E208, 0,1 V; în panou 220/230/240 V |
-| 39 | RTC: sincronizare manuală dacă diferența depășește 60 s | 020C–020E, FC16 și recitire |
+| 39 | RTC: sincronizare manuală dacă diferența depășește 60 s | 020C–020E, FC16 și recitire. [An ca în iPower NT](IPOWER-NT-SMX-II.md#ora-invertorului-și-istoricul-erorilor): 2000 + YY. Panoul afișează și cele trei cuvinte citite; nu sincroniza ca probă. |
 
 ¹ Pe acest profil, după citirea tensiunii nominale **E003 = 24 V**, un pas brut P05 înseamnă 0,1 V × 24/12 = **0,2 V la borne**. Astfel 158 în E009 înseamnă 31,6 V, nu 15,8 V. Plajele din [catalog](app/lcd_parameters.py) limitează **cererile**, nu sunt recomandări de încărcare sau garanții că APP 6.64 le acceptă. Pentru LF09 sunt reprezentabile inclusiv valorile de boost/menținere peste 31 V. În R/W, pragurile se recitesc la fiecare sondaj și imediat în ciclul de după comandă, nu abia după intervalul lent. Un prag necitit nu este înlocuit cu valoarea cerută.
 
@@ -109,9 +109,13 @@ Metoda nu știe tensiunea exactă la care a intrat fiecare fracțiune de Ah, mai
 | Comunicație configurată sau necunoscută și cod **activ** 58 | **Comunicație BMS pierdută (LCD 58)**. Codul din istoric nu declanșează această stare. |
 | Meniu indisponibil sau listă de erori incompletă | Etichete neutre pentru SOC și tensiune; cel mult setările de comunicație citite între paranteze. Nu apare o avertizare BMS doar pentru lipsa datelor. |
 
-În **Acumulator → 32 / 33 → Detalii citire FC03** vezi cuvântul brut sau motivul pentru care nu există o selecție validă. Pentru 32 se citește `E214 × 2` (contează numai `E215`), cu o încercare `E215 × 1` dacă este nevoie. Pentru 33 se citește independent `E21B × 1`. Un protocol implicit fără interfață activată nu dovedește o legătură. Aceasta este indicația invertorului, nu o citire independentă a JBD. ID-urile senzorilor și atributele `bucla_bms`, `interfata`, `protocol` și `cod_protocol` rămân neschimbate. Energia calculată din Ah rămâne estimată inclusiv în buclă închisă.
+În **Acumulator → 32 / 33 → Detalii citire FC03** vezi cuvântul brut sau motivul pentru care nu există o selecție validă. Pentru 32 se citește `E215 × 1`. Numai în lipsa unui cuvânt se încearcă `E214 × 2` (contează al doilea cuvânt). Un `0x7FFF` primit direct este un răspuns, nu un motiv de reîncercare. Pentru 33 se citește independent `E21B × 1`. Un protocol implicit fără interfață activată nu dovedește o legătură. Aceasta este indicația invertorului, nu o citire independentă a JBD. ID-urile senzorilor și atributele `bucla_bms`, `interfata`, `protocol` și `cod_protocol` rămân neschimbate. Energia calculată din Ah rămâne estimată inclusiv în buclă închisă.
 
 [Ce au verificat alte proiecte SMX-II și când ajută o captură USB fără scriere →](REGISTRE-SMX-II.md)
+
+### Energie → Statisticile invertorului
+
+Alege producție PV, încărcare/descărcare acumulator, încărcare din rețea, consum sarcină sau sarcină din rețea. Sunt șapte zile relative (sondaj lent) plus azi (sondaj curent), în Ah sau kWh. Nu se calculează date din ceasul PC și nu se umplu citirile lipsă cu zero. Aceste valori nu se adună la indexul de import de mai jos.
 
 ## Contor import energie AC
 
@@ -123,6 +127,7 @@ Exemplu: 2,0 kWh spre consumatori și 10 Ah noi din AC, la o medie de 29,4 V, ad
 
 - Se încearcă totalurile SRNE v1.96 **F046–F047** (încărcare din rețea, Ah) și **F048–F049** (`LoadConsumLineTotal`, consumatori din rețea, 0,1 kWh), cuvânt inferior primul. Denumirea și descrierea chineză pentru F048 indică sarcina alimentată din rețea, deși observația engleză din tabelul v1.96 spune „battery side”. Verifică variația în utilizare normală (pe invertor și pe bypass) și compară cu contorul fizic; suportul pe acest firmware nu este demonstrat de simplul fapt că răspunde la FC03. Dacă la inițializare nu oferă o bază utilizabilă, se pot folosi **F03C/F03D** zilnice și data RTC. Panoul spune care sursă e folosită. Nu se amestecă două serii la un timeout.
 - Cu totaluri cumulative, următoarea citire validă poate acoperi perioada offline. Cu totaluri **zilnice**, la schimbarea zilei se ia o bază nouă: energia din intervalul care traversează miezul nopții sau din zilele ratate poate lipsi. Dacă RTC revine în trecut se suspendă calculul. La citiri lipsă, regres sau salt neverosimil nu se publică un zero fals sau un salt de index; o serie reinițializată se reconfirmă fără a adăuga diferența istorică.
+- **Actualizare la 3.6.2:** pentru sursa *zilnică*, data salvată folosea vechea convenție RTC. Prima pereche validă de contoare cu dată stabilește baza nouă, fără increment. Data inițializării și toate sumele acumulate se păstrează; o revenire ulterioară a RTC în trecut suspendă din nou calculul. Pentru sursa *cumulativă* formatul și calculul nu se schimbă.
 - Indexul, ultima bază și conversia acumulată în Wh sunt salvate per serie în `/data/ac-in-meter-….json`. Păstrează **datele add-on-ului** în backup. La restart se continuă indexul; la fișier nevalid calculul se suspendă. CSV-ul setărilor LCD nu modifică și nu restaurează contorul.
 - Compară **diferențele** față de contorul fizic pe același interval. Pierderile și consumul propriu nu sunt incluse; contorul fizic rămâne referința.
 

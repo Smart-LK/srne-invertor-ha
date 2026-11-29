@@ -84,14 +84,16 @@ class GridImportMeter:
     def load(self, sn, path):
         self.serial, self.index, self.candidate, self.error = sn, None, None, None
         self.voltage = VoltageInterval()
+        self.rebase_daily = False
         try:
             saved = json.loads(path.read_text(encoding="utf-8"))
             # Migrate ONLY a complete v3.3 file. Price its historical Ah exactly
             # once with its own saved Vref; keep the same HA statistic and origin.
             if not isinstance(saved, dict):
                 raise ValueError("format index AC-in nevalid")
+            version = saved.get("version")
             if "version" in saved:
-                if saved.pop("version") != 2:
+                if saved.pop("version") not in (2, 3):
                     raise ValueError("versiune index AC-in necunoscută")
             elif set(saved) == set(Index.__dataclass_fields__) - {"charge_wh", "used_v", "method"}:
                 if type(saved["sum_ah"]) is not int or not 15 <= saved["vref"] <= 40:
@@ -104,6 +106,9 @@ class GridImportMeter:
             else:
                 raise ValueError("index AC-in incomplet")
             self.index = Index(**saved)
+            # Old daily indices used 2002 + YY. Keep all accumulated energy;
+            # establish a new day/counter baseline only from a valid reading.
+            self.rebase_daily = self.index.source == "daily" and version != 3
         except FileNotFoundError:
             pass
         except (OSError, TypeError, ValueError, OverflowError) as exc:
@@ -168,6 +173,9 @@ class GridImportMeter:
                 data["battery_v_ref_v"],
                 "Fără increment",
             )
+        elif self.rebase_daily:
+            new = replace(current, day=day, last_ah=ah, last_load=load, ah_at=now, load_at=now)
+            status += " · dată RTC migrată; intervalul de tranziție omis"
         elif source == "daily" and day < current.day:
             self.voltage = VoltageInterval()
             data["neighbor_meter_status"] = "Data RTC a revenit în trecut; contor suspendat."
@@ -214,9 +222,9 @@ class GridImportMeter:
             new = replace(current, last_ah=ah, last_load=load, ah_at=now, load_at=now)
             status += " · bază reconfirmată, interval omis"
 
-        if new != current:
+        if new != current or self.rebase_daily:
             try:
-                save_index(path, {"version": 2, **asdict(new)})
+                save_index(path, {"version": 3 if new.source == "daily" else 2, **asdict(new)})
             except OSError as exc:
                 self.voltage = VoltageInterval()
                 data["neighbor_meter_status"] = "Index nesalvat; verifică spațiul din /data."
@@ -225,6 +233,7 @@ class GridImportMeter:
             if current is None:
                 _LOGGER.info("Contor AC-in inițializat la 0 kWh (%s, Vref %.2f V).", status, new.vref)
             self.index = new
+            self.rebase_daily = False
         if current is None or current.last_ah != ah or current.day != new.day or self.candidate:
             self.voltage.boundary()
         self.candidate = None

@@ -52,7 +52,7 @@ class ManualLCDTests(unittest.TestCase):
     def test_observed_lcd_legend_is_not_a_modbus_value_or_a_write_target(self):
         mb = RegisterImage({0xE215: 0x7FFF, 0xE21B: 7})
         sample = PROFILE | app.read_bms_state(mb, app.BLOCKS, [0] * 4)
-        self.assertEqual(mb.frames, [(3, 0xE214, 2), (3, 0xE215, 1), (3, 0xE21B, 1)])
+        self.assertEqual(mb.frames, [(3, 0xE215, 1), (3, 0xE21B, 1)])
         self.assertEqual((sample["bms_link"], sample["bms_protocol_name"]), ("unknown", "SRNE/WOW"))
         with patch.object(app.mqtt, "Client"):
             bridge = app.MqttBridge(app.DEFAULTS)

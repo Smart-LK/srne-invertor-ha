@@ -9,15 +9,20 @@
     "totals": [61492, 8],
     "grid_import_totals": [61510, 4],
     "work_today": [61500, 6],
-    "history": [61440, 28],
-    "load_history": [61468, 11],
+    "pv_energy_history": [61440, 7],
+    "bat_chg_history": [61447, 7],
+    "bat_dischg_history": [61454, 7],
+    "grid_charge_history": [61461, 7],
+    "load_energy_history": [61468, 7],
+    "grid_load_history": [61475, 7],
     "work_total": [61514, 2],
     "battery_model": [57344, 5],
     "battery_voltages": [57349, 10],
     "battery_timers": [57359, 16],
     "inverter_output": [57856, 10],
     "inverter_charging": [57866, 10],
-    "bms_interface": [57876, 2],
+    "bms_interface": [57877, 1],
+    "bms_interface_pair": [57876, 2],
     "bms_protocol": [57883, 1]
   }
 }

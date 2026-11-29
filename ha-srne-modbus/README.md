@@ -44,7 +44,7 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 
 | Adresa | Descriere |
 |--------|-----------|
-| 0x020C-020E | RTC (citire+scriere) |
+| 0x020C-020E | RTC (2000 + octetul anului, ca în iPower NT; sincronizare numai la cerere) |
 | 0x0220 | Temp DC side (x0.1 °C) |
 | 0x0221 | Temp AC side (x0.1 °C) |
 | 0x0222 | Temp trafo (x0.1 °C) |
@@ -66,7 +66,10 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 | F000-F006 | PV last 7 days | x0.1 kWh/zi | F000=ieri |
 | F007-F00D | Bat chg last 7 days | Ah/zi | |
 | F00E-F014 | Bat dischg last 7 days | Ah/zi | |
+| F015-F01B | Încărcare acumulator din rețea, ultimele 7 zile | Ah/zi | |
 | F01C-F022 | **Load energy 7 days** | x0.1 kWh/zi | |
+| F023-F029 | Sarcină alimentată din rețea, ultimele 7 zile | 0,1 kWh/zi | |
+| F04B | Timp total pe rețea | h | panou/MQTT state |
 | F04A | Inv work total | h | total_increasing |
 
 **Contor AC-in (din 3.3.0):** în plus față de scanarea de bază, pe profilul recunoscut se încearcă totalurile de protocol F046–F049 (Ah din rețea, kWh pentru consumatori din rețea). F03C/F03D + RTC constituie alternativa zilnică la inițializare. F032–F033 sunt **export**, nu import. [Calcul, persistență și verificare cu contorul fizic](PANEL.md#contor-import-energie-ac).

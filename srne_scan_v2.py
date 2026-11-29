@@ -178,7 +178,7 @@ def scan_p02(ser, addr):
     r,s=read_regs(ser,addr,0x020C,3)
     if s=="ok":
         r0,r1,r2=r
-        try: p(f"  [020C-020E] RTC: {(r0>>8)+2002}-{r0&0xFF:02d}-{r1>>8:02d} {r1&0xFF:02d}:{r2>>8:02d}:{r2&0xFF:02d}  *** CONFIRMED ***")
+        try: p(f"  [020C-020E] RTC: {(r0>>8)+2000}-{r0&0xFF:02d}-{r1>>8:02d} {r1&0xFF:02d}:{r2>>8:02d}:{r2&0xFF:02d}  (iPower NT)")
         except: p(f"  [020C-020E] RTC raw: {r}")
     else: p(f"  [020C-020E] RTC -> {s}")
     time.sleep(0.1)
@@ -348,13 +348,15 @@ def scan_p07(ser, addr):
         p(f"  [E213] RecordFaultEn:      {r[9]}")
     else: p(f"  [E20A-E213] -> {s}")
     time.sleep(0.1)
-    # Exact SMX-II BMS ranges; a rejected block across reserved words
-    # is not evidence that LCD 32/33 themselves are unavailable.
-    r,s=read_regs(ser,addr,0xE214,2)
+    # Keep E214 in the full scan, but never interpret it as LCD 32.
+    r,s=read_regs(ser,addr,0xE214,1)
+    p(f"  [E214] raw:                {r[0]}" if s=="ok" else f"  [E214] -> {s}")
+    time.sleep(0.1)
+    r,s=read_regs(ser,addr,0xE215,1)
     if s=="ok":
-        p(f"  [E214] raw:                {r[0]}")
-        p(f"  [E215] BmsCommEnable:      {r[1]} (0=off,1=485,2=CAN)")
-    else: p(f"  [E214-E215] -> {s}")
+        meaning = {0:"off", 1:"485", 2:"CAN"}.get(r[0], "fără selecție validă")
+        p(f"  [E215] BmsCommEnable:      0x{r[0]:04X} ({meaning})")
+    else: p(f"  [E215] -> {s}")
     time.sleep(0.1)
     r,s=read_regs(ser,addr,0xE21B,1)
     if s=="ok": p(f"  [E21B] Rs485BmsProtocol:   {r[0]}")
@@ -465,7 +467,7 @@ def scan_p09(ser, addr):
         p(f"  [F03F] GridWork today:     {r[3]} min")
         r0=r[4]; r1=r[5]; r2=r[6]
         try:
-            yr=(r0>>8)+2002
+            yr=(r0>>8)+2000
             p(f"  [F040-F042] PowerOnTime:   {yr}-{r0&0xFF:02d}-{r1>>8:02d} {r1&0xFF:02d}:{r2>>8:02d}:{r2&0xFF:02d}")
         except: p(f"  [F040-F042] PowerOnTime:   raw {r0:#06x} {r1:#06x} {r2:#06x}")
         p(f"  [F046-F047] GridChgTotal:  {u32(r[10],r[11])} Ah")
@@ -491,7 +493,7 @@ def scan_p10(ser, addr):
                 fault_count+=1
                 r0=r[1]; r1=r[2]; r2=r[3]
                 try:
-                    yr=(r0>>8)+2002
+                    yr=(r0>>8)+2000
                     t=f"{yr}-{r0&0xFF:02d}-{r1>>8:02d} {r1&0xFF:02d}:{r2>>8:02d}:{r2&0xFF:02d}"
                 except: t=f"raw {r0:#06x} {r1:#06x} {r2:#06x}"
                 fdesc=FAULT_CODES.get(fc,f"code {fc}")

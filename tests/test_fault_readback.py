@@ -250,58 +250,60 @@ class ClearAccessTests(unittest.TestCase):
 
 class MenuAndLCDTests(unittest.TestCase):
     def test_independent_short_reads_for_lcd_32_and_33(self):
-        # A device can accept E214 x 2 without supporting either E214 x 8 or
-        # isolated E215. Word 0 (LCD 29 on some SMX maps) is NOT the bus.
+        # Like iPower, prefer direct one-word reads; a real zero IS a value.
         for mode, label in [(0, "Dezactivat (DIS)"), (1, "RS485 (485)"), (2, "CAN (CAN)")]:
             with self.subTest(mode=mode):
                 mb = Mock(last_read_exception=None)
-                mb.read_registers.side_effect = lambda addr, n: {(0xE214, 2): [99, mode], (0xE21B, 1): [7]}[addr, n]
+                mb.read_registers.side_effect = lambda addr, n: {(0xE215, 1): [mode], (0xE21B, 1): [7]}[addr, n]
                 state = read_bms_state(mb, app.BLOCKS, [21, 0, 0, 0])
-                self.assertEqual(mb.read_registers.call_args_list, [call(0xE214, 2), call(0xE21B, 1)])
+                self.assertEqual(mb.read_registers.call_args_list, [call(0xE215, 1), call(0xE21B, 1)])
                 self.assertEqual((state["lcd_bms_bus"], state["bms_interface_code"], state["bms_protocol"]), (label, mode, 7))
                 self.assertEqual(state["bms_link"], "configured" if mode else "open")
                 self.assertIsNone(state["bms_reads"]["32"]["problem"])
-                self.assertEqual(state["bms_reads"]["32"]["trace"], f"FC03 0xE214 × 2 → 0xE215 = 0x{mode:04X}")
+                self.assertEqual(state["bms_reads"]["32"]["trace"], f"FC03 0xE215 × 1 → 0xE215 = 0x{mode:04X}")
                 mb.write_register.assert_not_called()
                 mb.write_registers.assert_not_called()
 
-    def test_rs485_menu_fallback_even_when_pair_is_unavailable(self):
+    def test_pair_compatibility_only_when_direct_read_has_no_word(self):
         mb = Mock(last_read_exception=2)
-        for failed_pair in (None, [], [1], [0, 0xFFFF], [0, 3]):
-            with self.subTest(pair=failed_pair):
+        for missing in (None, [], [1, 2]):
+            with self.subTest(direct=missing):
                 mb.read_registers.reset_mock()
-                mb.read_registers.side_effect = [failed_pair, [1], [7]]
+                mb.read_registers.side_effect = [missing, [0, 1], [7]]
                 state = read_bms_state(mb, app.BLOCKS, [21, 0, 0, 0])
-                self.assertEqual(mb.read_registers.call_args_list, [call(0xE214, 2), call(0xE215, 1), call(0xE21B, 1)])
+                self.assertEqual(mb.read_registers.call_args_list, [call(0xE215, 1), call(0xE214, 2), call(0xE21B, 1)])
                 self.assertEqual(state["bms_loop_status"], "Buclă închisă (RS485 · SRNE/WOW)")
                 self.assertIn("BMS prin invertor", state["battery_soc_label"])
                 self.assertIn("BMS prin invertor", state["battery_voltage_label"])
-                self.assertIn("FC03 0xE215 × 1 → 0xE215 = 0x0001", state["bms_reads"]["32"]["trace"])
+                self.assertIn("; FC03 0xE214 × 2 → 0xE215 = 0x0001", state["bms_reads"]["32"]["trace"])
         self.assertEqual(provenance(1, 0, [0] * 4)["bms_protocol_name"], "PACE")
 
     def test_missing_or_unmapped_interface_is_not_inferred_from_protocol_or_previous_sample(self):
         mb = Mock(last_read_exception=None)
-        mb.read_registers.side_effect = [[0, 1], [7]]
+        mb.read_registers.side_effect = [[1], [7]]
         self.assertEqual(read_bms_state(mb, app.BLOCKS, [0]*4)["lcd_bms_bus"], "RS485 (485)")
-        for pair, single, exc, raw, problem in [
-            ([0, 0x7FFF], [0x7FFF], None, 0x7FFF, "indisponibilă (0x7FFF)"),
-            ([0, 0xFFFF], None, None, 0xFFFF, "indisponibilă (0xFFFF)"),
-            ([0, 0x0101], [0x0101], None, 257, "nedocumentat: 257"),
-            (None, None, 2, None, "Excepție Modbus 0x02"), (None, None, None, None, "Fără răspuns FC03 valid"),
+        for reads, exc, raw, problem in [
+            ([[0x7FFF]], None, 0x7FFF, "indisponibilă (0x7FFF)"),
+            ([[0xFFFF]], None, 0xFFFF, "indisponibilă (0xFFFF)"),
+            ([[0x0101]], None, 257, "nedocumentat: 257"),
+            ([None, [0, 0xFFFF]], 2, 0xFFFF, "indisponibilă (0xFFFF)"),
+            ([None, None], 2, None, "Excepție Modbus 0x02"),
+            ([None, None], None, None, "Fără răspuns FC03 valid"),
         ]:
-            with self.subTest(pair=pair, word=single, exc=exc):
+            with self.subTest(reads=reads, exc=exc):
                 mb.last_read_exception = exc
-                mb.read_registers.side_effect = [pair, single, [7]]
+                mb.read_registers.reset_mock()
+                mb.read_registers.side_effect = [*reads, [7]]
                 state = read_bms_state(mb, app.BLOCKS, [0]*4)
                 info = state["bms_reads"]["32"]
                 self.assertEqual(info["raw"], raw)
                 self.assertIn(problem, info["problem"])
-                self.assertIn("; FC03 0xE215 × 1", info["trace"])
+                self.assertEqual(mb.read_registers.call_count, len(reads) + 1)
+                self.assertEqual("0xE214 × 2" in info["trace"], len(reads) == 2)
                 self.assertEqual(state["bms_protocol"], 7)
                 self.assertEqual(state["bms_link"], "unknown")
                 self.assertNotIn("lcd_bms_bus", state)
                 self.assertNotIn("bms_interface_code", state)
-                mb.read_registers.side_effect = [pair, single]
                 outcome = app.change_setting(mb, app.LCD_BY_NUMBER["32"], 1, lambda: True)
                 self.assertEqual(outcome.status, "blocked")
         mb.write_register.assert_not_called()
@@ -315,15 +317,15 @@ class MenuAndLCDTests(unittest.TestCase):
         with patch.object(app.time, "sleep"):
             state = read_bms_state(mb, app.BLOCKS, [0] * 4)
         self.assertEqual([c.args[0] for c in wire.write.call_args_list],
-                         [app._fc03(1, addr, n) for addr, n in [(0xE214, 2), (0xE215, 1), (0xE21B, 1)]])
+                         [app._fc03(1, addr, n) for addr, n in [(0xE215, 1), (0xE214, 2), (0xE21B, 1)]])
         self.assertEqual(state["bms_reads"]["32"]["trace"],
-                         "FC03 0xE214 × 2 → Excepție Modbus 0x02; FC03 0xE215 × 1 → Excepție Modbus 0x04")
+                         "FC03 0xE215 × 1 → Excepție Modbus 0x02; FC03 0xE214 × 2 → Excepție Modbus 0x04")
         self.assertEqual(state["bms_protocol"], 7)
         self.assertIsNone(mb.last_read_exception)  # the last FC03 succeeded; earlier evidence survived
 
     def test_bad_protocol_does_not_hide_a_readable_interface(self):
         mb = Mock(last_read_exception=2)
-        mb.read_registers.side_effect = [[0, 2], None]
+        mb.read_registers.side_effect = [[2], None]
         state = read_bms_state(mb, app.BLOCKS, [0] * 4)
         self.assertEqual(state["lcd_bms_bus"], "CAN (CAN)")
         self.assertEqual(state["bms_link"], "unknown")
