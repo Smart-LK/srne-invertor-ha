@@ -7,14 +7,14 @@ Wyse → USB A-B → invertor: SRNE Modbus RTU 9600 8N1, slave 1, un singur mast
 
 Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[adresă zecimală, număr de registre]`, maximum 32. Adresele din tabel sunt hexazecimale. Exemplu: 256 = `0x0100` (SOC), 257 = `0x0101` (Vbat), 263 = `0x0107` (Vpv). Acestea se **citesc**, nu se scriu. Scrierile FC06/FC16 sunt dezactivate implicit.
 
-## Register Map confirmat pe HF2450S80H (scan 2026-05-03)
+## Registre de bază pe HF2450S80H (scan 2026-05-03)
 
 ### P01 — Date DC (fast poll, 0x0100 x 15)
 
 | Adresa | Descriere | Scala | Nota |
 |--------|-----------|-------|------|
-| 0x0100 | SOC baterie (estimat) | % | Procent raportat de invertor; nu este recitit separat din BMS. |
-| 0x0101 | Tensiune baterie | x0.1 V | |
+| 0x0100 | SOC baterie | % | BMS prin invertor în buclă închisă; estimat de invertor când E215 = 0. |
+| 0x0101 | Tensiune baterie | x0.1 V | BMS prin invertor în buclă închisă; tensiune din invertor fără buclă.
 | 0x0102 | Curent baterie | signed x0.1 A | neg=incarcare |
 | 0x0107 | Tensiune PV1 | x0.1 V | |
 | 0x0108 | Curent PV1 | x0.1 A | |
@@ -69,6 +69,8 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 | F01C-F022 | **Load energy 7 days** | x0.1 kWh/zi | |
 | F04A | Inv work total | h | total_increasing |
 
+**Contor AC-in (3.3.0):** în plus față de scanarea de bază, pe profilul recunoscut se încearcă totalurile de protocol F046–F049 (Ah din rețea, kWh pentru consumatori din rețea). F03C/F03D + RTC constituie alternativa zilnică la inițializare. F032–F033 sunt **export**, nu import. [Calcul, persistență și verificare cu contorul fizic](PANEL.md#contorul-ac-in-de-la-vecin).
+
 ### P10 — Fault Records (F800-F9F0)
 
 32 inregistrari x 16 regs. `[0]=fault_code, [1-3]=time, [4-15]=data snapshot`.
@@ -80,6 +82,7 @@ Citite după primul eșantion, periodic (intervalul lent), la schimbarea alarmel
 
 | Rol | Entitate | Sursă | HA |
 |---|---|---|---|
+| Import AC din rezerva vecinului | Import AC-in de la vecin **(estimat)** (`neighbor_import_total_kwh`) | Diferențe kWh consumatori din AC-in + diferențe Ah încărcare din AC-in × Vref / 1000 | `energy`, `total_increasing` |
 | Producție PV | Energie PV Total (`pv_energy_total_kwh`) | Contor kWh F038–F039 | `energy`, `total_increasing` |
 | Consum la ieșire | Consum Sarcina Total (`load_energy_total_kwh`) | Contor kWh F03A–F03B | `energy`, `total_increasing` |
 | Baterie încărcată | Energie încărcată în baterie **(estimată)** (`battery_charge_total_kwh`) | F034–F035 în Ah × Vref / 1000 | `energy`, `total_increasing` |

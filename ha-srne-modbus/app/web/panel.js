@@ -13,28 +13,44 @@ let snapshot = { data: {}, menu: {}, writable: false },
   sending = false;
 const rows = new Map();
 
+// The lease lives only in this tab's memory, never in a URL or browser storage.
+let lease = null;
+const editHeader = () => (lease ? { "X-SRNE-Edit": lease } : {});
+async function post(path, obj) {
+  let response, answer;
+  try {
+    response = await fetch("api/" + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-SRNE-Panel": "1", ...editHeader() },
+      body: JSON.stringify(obj),
+      signal: AbortSignal.timeout(8000),
+    });
+    answer = await response.json();
+  } catch {
+    throw new Error(
+      path === "command" || path === "import-row"
+        ? "Rezultat necunoscut: conexiune întreruptă. Verifică valoarea citită înainte de altă comandă."
+        : "Nu am primit răspuns de la panou. Verifică legătura prin Home Assistant.",
+    );
+  }
+  if (!response.ok) throw new Error(answer.message);
+  return answer;
+}
+
 async function send(command, value, question) {
   if (sending || !snapshot.writable || !window.confirm(question)) return;
   sending = true;
   $("notice").textContent = "Se trimite cererea…";
   try {
-    const response = await fetch("api/command", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-SRNE-Panel": "1" },
-      body: JSON.stringify({ command, value }),
-    });
-    const answer = await response.json();
+    const answer = await post("command", { command, value });
     $("notice").textContent = answer.message;
-    if (response.ok) {
-      const card = [...rows.values()].find((r) => r.item.command === command);
-      if (card && card.input) {
-        card.input.value = "";
-        card.button.disabled = true;
-      }
+    const card = [...rows.values()].find((r) => r.item.command === command);
+    if (card && card.input) {
+      card.input.value = "";
+      card.button.disabled = true;
     }
-  } catch {
-    $("notice").textContent =
-      "Rezultat necunoscut: conexiune întreruptă. Verifică valoarea citită înainte de altă comandă.";
+  } catch (e) {
+    $("notice").textContent = e.message;
   } finally {
     sending = false;
   }
@@ -47,6 +63,7 @@ function showTab(name) {
   $("parameters").hidden = !(name in snapshot.menu);
   $("faults").hidden = name !== "Erori";
   $("energy").hidden = name !== "Energie";
+  $("transfer").hidden = name !== "Setări CSV";
   $("group").textContent = name;
   rows.clear();
   $("rows").replaceChildren();
@@ -127,17 +144,31 @@ function render() {
   $("access").textContent = !d.timestamp
     ? "Fără date seriale recente"
     : !snapshot.mqtt
-      ? "MQTT deconectat · doar afișare"
-      : d.panel_access;
-  $("link").textContent = `USB-B · Modbus RTU${d.fw_app_version ? " · APP " + d.fw_app_version : ""}`;
+      ? "MQTT deconectat"
+      : snapshot.writable
+        ? `Panou R/W · ${Math.ceil(snapshot.edit_seconds / 60)} min`
+        : "Panou R · doar citire";
+  $("edit-mode").disabled = !snapshot.can_unlock;
+  $("edit-mode").setAttribute("aria-pressed", String(snapshot.writable));
+  $("edit-mode").textContent = snapshot.writable ? "Revino la R" : "Activează R/W…";
+  $("mode-help").textContent = snapshot.read_only
+    ? "Pentru editare: Configurare → read_only: false → salvează și repornește add-on-ul."
+    : !snapshot.can_unlock
+      ? "Editarea necesită profil identificat, USB și MQTT conectate."
+      : "R/W se aplică doar acestui panou, timp de 5 minute. Nu schimbă automatizările MQTT.";
+  $("bms-status").textContent = d.bms_loop_status || "Stare buclă BMS necitită";
+  $("bms-status").dataset.state = d.bms_link || "unknown";
+  $("link").textContent =
+    `USB-B · Modbus RTU${d.fw_app_version ? " · APP " + d.fw_app_version : ""}${d.fw_boot_version ? " · BootApp " + d.fw_boot_version : ""}`;
   $("sample").textContent = d.timestamp
     ? `Telemetrie: ${d.timestamp.slice(0, 19).replace("T", " ")} · Praguri: ${(d.slow_read_at || "necitite").replace("T", " ")}`
     : "Aștept o citire nouă de la invertor.";
   const metrics = [
     ["Putere PV", "pv_power", "W"],
     ["Ieșire AC", "ac_active_power", "W"],
-    ["Tensiune baterie", "battery_voltage", "V"],
-    ["SOC baterie (estimat)", "battery_soc", "%"],
+    [d.battery_voltage_label || "Tensiune baterie", "battery_voltage", "V"],
+    [d.battery_soc_label || "SOC baterie", "battery_soc", "%"],
+    ["Import AC-in de la vecin (estimat)", "neighbor_import_total_kwh", "kWh"],
   ];
   $("metrics").replaceChildren(
     ...metrics.map(([label, key, unit]) => {
@@ -147,7 +178,7 @@ function render() {
     }),
   );
   if (group === null && Object.keys(snapshot.menu).length) {
-    for (const name of [...Object.keys(snapshot.menu), "Erori", "Energie"]) {
+    for (const name of [...Object.keys(snapshot.menu), "Erori", "Energie", "Setări CSV"]) {
       const b = el("button", name);
       b.onclick = () => showTab(name);
       $("tabs").append(b);
@@ -164,7 +195,19 @@ function render() {
       : [el("li", history ? "Nicio înregistrare." : "Istoricul nu a fost citit integral.")]),
   );
   $("clear").disabled = !snapshot.writable || !history?.length;
+  $("neighbor-index").textContent = fmt(d.neighbor_import_total_kwh, "kWh") + " · estimat";
+  $("meter-info").textContent =
+    (d.neighbor_meter_status || "În așteptarea contoarelor AC-in.") +
+    (d.neighbor_meter_since ? ` · de la ${d.neighbor_meter_since.slice(0, 19).replace("T", " ")}` : "");
+  $("csv-export").disabled = !(d.serial_number && d.fw_boot_version);
+  for (const b of $("csv-plan").querySelectorAll("button"))
+    b.disabled = !snapshot.writable || b.dataset.sent === "true";
   const counters = [
+    ["Consumatori din AC-in de la pornirea contorului", "neighbor_load_kwh", "kWh"],
+    ["Încărcare din AC-in de la pornirea contorului", "neighbor_charge_ah", "Ah"],
+    ["Vref fixă a contorului AC-in", "neighbor_meter_vref_v", "V"],
+    ["Consumatori din AC-in astăzi", "grid_load_today_kwh", "kWh"],
+    ["Încărcare din AC-in astăzi", "grid_charge_today_ah", "Ah"],
     ["Energie PV totală", "pv_energy_total_kwh", "kWh"],
     ["Energie totală la consumatori", "load_energy_total_kwh", "kWh"],
     ["Încărcare totală baterie", "battery_charge_total_ah", "Ah"],
@@ -188,15 +231,129 @@ $("clear").onclick = () =>
     "1",
     "Ștergi definitiv istoricul erorilor din invertor? Alarmele active și contoarele de energie nu se șterg.",
   );
-async function refresh() {
+$("edit-mode").onclick = async () => {
+  const write = !snapshot.writable;
+  if (
+    write &&
+    !window.confirm(
+      "Autorizezi editarea meniurilor din acest panou pentru 5 minute? Fiecare scriere necesită propria confirmare.",
+    )
+  )
+    return;
   try {
-    const res = await fetch("api/panel", { cache: "no-store", signal: AbortSignal.timeout(7000) });
+    const answer = await post("edit", { write });
+    lease = answer.token || null;
+    $("notice").textContent = answer.message;
+    await getState();
+  } catch (e) {
+    $("notice").textContent = e.message;
+  }
+};
+
+$("csv-export").onclick = async () => {
+  try {
+    const r = await fetch("api/settings.csv", { cache: "no-store" });
+    if (!r.ok) throw new Error((await r.json()).message);
+    const a = el("a"),
+      url = URL.createObjectURL(await r.blob());
+    a.href = url;
+    a.download = `srne-lcd-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    $("csv-state").textContent = "Fișier CSV pregătit pentru descărcare.";
+  } catch (e) {
+    $("csv-state").textContent = e.message;
+  }
+};
+
+function renderPlan(plan) {
+  const table = el("table"),
+    head = el("tr");
+  for (const h of ["Meniu", "Citit", "Din CSV", "Validare / aplicare"]) head.append(el("th", h));
+  table.append(head);
+  for (const r of plan.rows) {
+    const tr = el("tr"),
+      action = el("td", r.status);
+    tr.append(
+      el("td", `${r.number} · ${r.name}`),
+      el("td", r.current || "—"),
+      el("td", r.desired || "—"),
+      action,
+    );
+    if (r.ready) {
+      const b = el("button", `Aplică _${r.number}…`);
+      b.disabled = !snapshot.writable;
+      action.replaceChildren(b);
+      b.onclick = async () => {
+        if (
+          sending ||
+          !snapshot.writable ||
+          !window.confirm(`Aplici din CSV: ${r.name}_${r.number}?\n${r.current} → ${r.desired}`)
+        )
+          return;
+        sending = true;
+        b.disabled = true;
+        try {
+          const answer = await post("import-row", { preview: plan.preview, number: r.number });
+          b.dataset.sent = "true";
+          b.textContent = "Trimis";
+          $("csv-state").textContent = $("notice").textContent = answer.message;
+        } catch (e) {
+          $("csv-state").textContent = e.message;
+        } finally {
+          sending = false;
+          b.disabled = !snapshot.writable || b.dataset.sent === "true";
+        }
+      };
+    }
+    table.append(tr);
+  }
+  $("csv-plan").replaceChildren(table);
+}
+$("csv-file").onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  $("csv-plan").replaceChildren();
+  if (!file) return;
+  try {
+    if (file.size > 48 * 1024) throw new Error("Fișier prea mare (maximum 48 KiB).");
+    let text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+    } catch {
+      throw new Error("Fișierul trebuie salvat ca CSV UTF-8.");
+    }
+    const plan = await post("import-preview", { csv: text });
+    $("csv-state").textContent =
+      `Export din ${plan.exported} · Modificări aplicabile: ${plan.rows.filter((r) => r.ready).length}. Nu s-a scris nimic.`;
+    renderPlan(plan);
+  } catch (error) {
+    $("csv-state").textContent = error.message;
+  }
+};
+
+async function getState() {
+  const token = lease;
+  try {
+    const res = await fetch("api/panel", {
+      headers: editHeader(),
+      cache: "no-store",
+      signal: AbortSignal.timeout(7000),
+    });
     if (!res.ok) throw Error();
-    snapshot = await res.json();
+    const fresh = await res.json();
+    if (token !== lease) return;
+    snapshot = fresh;
   } catch {
-    snapshot = { ...snapshot, data: {}, writable: false, mqtt: false };
+    if (token !== lease) return;
+    snapshot = { ...snapshot, data: {}, writable: false, can_unlock: false, mqtt: false };
   }
   render();
+}
+async function refresh() {
+  await getState();
   setTimeout(refresh, 2500);
 }
 refresh();

@@ -9,7 +9,7 @@ configuration:
     name: Adresă slave Modbus
   read_only:
     name: Doar citire
-    description: Blochează toate scrierile, inclusiv comenzile MQTT și sincronizarea RTC. Lasă activ la diagnosticare.
+    description: Activ blochează toate scrierile. Dezactivarea permite comenzi MQTT și deblocarea temporară R/W în panoul web. Exportul și previzualizarea CSV nu cer scriere.
   allow_service_commands:
     name: Permite comenzi de service
     description: Acord suplimentar pentru pornire/oprire, ștergerea statisticilor și egalizare la plumb. Nu este necesar pentru ștergerea istoricului erorilor.

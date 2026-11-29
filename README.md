@@ -12,11 +12,15 @@ HAOS pe Dell Wyse (master) ── USB-A ↔ USB-B ── invertor (slave Modbus)
 
 > ⚠️ **Portul RS485 WiFi / SmartESS al invertorului rămâne GOL.** Nu pune un al doilea master pe magistrala de monitorizare. Lasă legătura funcțională invertor ↔ JBD pe **SRNE**; Pylontech nu funcționează în configurația testată. Add-on-ul nu schimbă protocolul BMS.
 
-## Panou invertor · 3.2.0
+## Panou invertor · 3.3.0
 
-**Deschide interfața web** pe pagina add-on-ului. Meniurile sunt grupate în **AC**, **Panouri**, **Baterie** și **Protecții**; ai separat **Erori** și **Energie**. Nu trebuie să creezi un dashboard. De exemplu, `Prioritate alimentare consumatori_01` arată **Prioritate rețea (UTI)** dacă aceasta este valoarea citită. `Numai panouri (OSO)` este o alegere pentru **încărcarea bateriei** la `_06`, nu pentru `_01`.
+**Deschide interfața web** pe pagina add-on-ului. Meniurile sunt grupate în **AC**, **Panouri**, **Baterie** și **Protecții**; ai separat **Erori**, **Energie** și **Setări CSV**. Nu trebuie să creezi un dashboard. De exemplu, `Prioritate alimentare consumatori_01` arată **Prioritate rețea (UTI)** dacă aceasta este valoarea citită. `Numai panouri (OSO)` este o alegere pentru **încărcarea bateriei** la `_06`, nu pentru `_01`.
 
-Panoul pornește în mod **doar citire**. Dacă autorizezi modificări, rezultatul distinge confirmarea prin recitire de un refuz sau timeout. Ștergerea istoricului nu resetează o alarmă activă. Energia bateriei convertită din Ah este numită **estimată**, nu măsurată. [Meniuri disponibile, limite și proveniența valorilor →](ha-srne-modbus/PANEL.md)
+- **Baterie:** vezi bucla BMS, sursa SOC și sursa tensiunii. În buclă închisă ambele vin de la BMS prin invertor; fără buclă, SOC este estimat de invertor. Conversia Ah → kWh rămâne o estimare separată.
+- **Import de la vecin:** contor virtual persistent pentru **AC-in** (consumatori din rețea + încărcare baterie din rețea), utilizabil în HA Energy. Nu include tot consumul casei; contorul fizic rămâne referința.
+- **Editare și CSV:** panoul pornește în **R**. Cu `read_only: false` în Configurare poți activa **R/W** în filă pentru 5 minute. Exportul și previzualizarea importului merg și în R; aplicarea cere confirmarea individuală și recitirea parametrului.
+
+[Meniuri disponibile, limite și proveniența valorilor →](ha-srne-modbus/PANEL.md)
 
 ## Ai deja 3.0.1 și senzori „Necunoscut”?
 
