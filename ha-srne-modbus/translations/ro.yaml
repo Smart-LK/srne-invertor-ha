@@ -19,6 +19,12 @@ configuration:
   rtc_year_mode:
     name: Anul ceasului invertorului (LCD 39 și istoric)
     description: Implicit unconfirmed arată YY brut, fără an calendaristic sau sincronizare. Alege baza numai după comparația cu anul de pe LCD 39. Schimbarea opțiunii nu scrie în invertor.
+  fault_history_clear_map:
+    name: Hartă pentru ștergerea istoricului
+    description: Implicit disabled. Citirea funcționează independent. Ștergerea cere alegere explicită, versiune corespunzătoare recitită la 001C și fereastră R/W. Nu alege o hartă ca probă.
+  read_extended_diagnostics:
+    name: Citiri extinse de diagnostic
+    description: Opțional, pe profilul HF identificat. Citește prin FC03 cel mult un bloc suplimentar pe sondaj în R; rezultatele au oră și cuvinte brute. Nu activează programe, nu modifică bateria sau contoarele.
   allow_service_commands:
     name: Permite comenzi de service
     description: Acord suplimentar pentru pornire/oprire, ștergerea statisticilor și egalizare la plumb. Nu este necesar pentru ștergerea istoricului erorilor.

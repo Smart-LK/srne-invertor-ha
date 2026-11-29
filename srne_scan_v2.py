@@ -18,7 +18,7 @@ Rulare standalone, doar cu add-on-ul oprit. PORT = calea verificată a USB-B de 
   python3 srne_scan_v2.py "$PORT" --area p07    # P07 inverter user settings
   python3 srne_scan_v2.py "$PORT" --area p08    # P08 grid connection
   python3 srne_scan_v2.py "$PORT" --area p09    # P09 power statistics
-  python3 srne_scan_v2.py "$PORT" --area p10    # P10 fault records (32x)
+  python3 srne_scan_v2.py "$PORT" --area p10    # fault records (16 or 32; see 001C)
 
 Autor: Smart-LK / Claude Sonnet, mai 2026
 """
@@ -116,11 +116,12 @@ PRODUCT_TYPE = {0:"Domestic ctrl",1:"Street light",3:"Grid-connected",4:"All-in-
 # Same fault text as the running add-on (panel.py needs only stdlib).
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "ha-srne-modbus", "app"))
 from panel import FAULTS as FAULT_CODES
+from protocol_revision import history_capacity
 
 def scan_p00(ser, addr):
     p(); p("="*65); p("  P00 - PRODUCT INFORMATION (0x000A-0x0048)"); p("="*65)
     r,s=read_regs(ser,addr,0x000A,2)
-    if s=="ok": p(f"  [000A] MinorVersion: {r[0]}"); p(f"  [000B] ProductType:  {r[1]} = {PRODUCT_TYPE.get(r[1],f'?({r[1]})')}")
+    if s=="ok": p(f"  [000A] reserved (raw): {r[0]}"); p(f"  [000B] ProductType:  {r[1]} = {PRODUCT_TYPE.get(r[1],f'?({r[1]})')}")
     else: p(f"  [000A-000B] -> {s}")
     time.sleep(0.1)
     r,s=read_regs(ser,addr,0x0014,4)
@@ -131,14 +132,17 @@ def scan_p00(ser, addr):
         p(f"  [0017] HW power:       {r[3]} = V{r[3]/100:.2f}")
     else: p(f"  [0014-0017] -> {s}")
     time.sleep(0.1)
-    r,s=read_regs(ser,addr,0x001A,8)
+    r,s=read_regs(ser,addr,0x001A,2)
     if s=="ok":
         p(f"  [001A] RS485 addr:     {r[0]}"); p(f"  [001B] Model code:     {r[1]}")
-        p(f"  [001C] Protocol ver:   {r[2]} = V{r[2]/100:.2f}")
-        yr=(r[4]>>8)+2000
-        p(f"  [001E] Manuf date:     {yr}-{r[4]&0xFF:02d}-{r[5]>>8:02d} {r[5]&0xFF:02d}h")
-        p(f"  [0020] Product area:   {['Shenzhen','Dongguan'][r[6]] if r[6]<2 else r[6]}")
-    else: p(f"  [001A-0020] -> {s}")
+    else: p(f"  [001A-001B] -> {s}")
+    time.sleep(0.1)
+    r,s=read_regs(ser,addr,0x001C,1)
+    if s=="ok":
+        raw=r[0]
+        version = "indisponibil" if raw in (0, 0x7FFF, 0xFFFF) else f"V{raw/100:.2f}"
+        p(f"  [001C] Protocol: {raw} (0x{raw:04X}) · {version}")
+    else: p(f"  [001C] -> {s}")
     time.sleep(0.1)
     r,s=read_regs(ser,addr,0x0021,20)
     p(f"  [0021-0034] CPU build: '{dec_str(r)}'" if s=="ok" else f"  [0021-0034] -> {s}")
@@ -150,18 +154,18 @@ def scan_p01(ser, addr):
     p(); p("="*65); p("  P01 - DC DATA (0x0100-0x0111)"); p("="*65)
     r,s=read_regs(ser,addr,0x0100,15)
     if s=="ok":
-        ibat=s16(r[2]); cs=r[11]&0xFF
-        p(f"  [0100] SOC:            {r[0]&0xFF}%")
+        ibat=s16(r[2]); cs=r[11]
+        p(f"  [0100] SOC:            {str(r[0])+'%' if r[0]<=100 else f'unavailable ({r[0]:#06x})'}")
         p(f"  [0101] Vbat:           {r[1]*0.1:.1f} V  (raw {r[1]:#06x})")
-        p(f"  [0102] Ibat signed:    {ibat*0.1:.1f} A  ({'discharge' if ibat>0 else 'charge' if ibat<0 else 'idle'})")
-        p(f"  [0103] Tbat:           {s16(r[3])*0.1:.1f} C  (raw {r[3]:#06x})")
-        p(f"  [0104-0106] reserved:  {r[4:7]}")
+        p(f"  [0102] Ibat signed:    {ibat*0.1:.1f} A  (direction differs by edition)")
+        p(f"  [0103] temperature word: {r[3]:#06x} (encoding depends on edition)")
+        p(f"  [0104-0106] raw (edition-specific):  {r[4:7]}")
         p(f"  [0107] Vpv1:           {r[7]*0.1:.1f} V")
         p(f"  [0108] Ipv1:           {r[8]*0.1:.1f} A")
         p(f"  [0109] Ppv1:           {r[9]} W")
-        p(f"  [010A] PvTotalPower:   {r[10]} W")
+        p(f"  [010A] raw (later: total PV W): {r[10]}")
         p(f"  [010B] ChargeState:    {cs} = {CHARGE_STATE.get(cs,f'?({cs})')}")
-        p(f"  [010C-010D] reserved:  {r[12:14]}")
+        p(f"  [010C-010D] raw (edition-specific):  {r[12:14]}")
         p(f"  [010E] TotalChgPower:  {r[14]} W")
     else: p(f"  [0100-010E] -> {s}")
     time.sleep(0.1)
@@ -185,15 +189,17 @@ def scan_p02(ser, addr):
         p(f"  [020C-020E] RTC: {raw_rtc(r)}")
     else: p(f"  [020C-020E] RTC -> {s}")
     time.sleep(0.1)
-    # 0x0210 new format AC data block (v1.96)
+    # Single-phase AC layout (shared across editions)
     r,s=read_regs(ser,addr,0x0210,16)
     if s=="ok":
         ms=r[0]
-        p(f"  [0210] MachineState:   {ms} = {MACHINE_STATE.get(ms,f'?({ms})')}  *** v1.96 format ***")
+        p(f"  [0210] MachineState:   {ms} = {MACHINE_STATE.get(ms,f'?({ms})')}")
         p(f"  [0212] BusVoltSum:     {r[2]*0.1:.1f} V")
         p(f"  [0213] GridVoltA:      {r[3]*0.1:.1f} V")
+        p(f"  [0214] GridCurrA:      {r[4]*0.1:.1f} A")
         p(f"  [0215] GridFreq:       {r[5]*0.01:.2f} Hz")
         p(f"  [0216] InvVoltA:       {r[6]*0.1:.1f} V")
+        p(f"  [0217] InductiveCurrA: {r[7]*0.1:.1f} A (not load current)")
         p(f"  [0218] InvFreq:        {r[8]*0.01:.2f} Hz")
         p(f"  [0219] LoadCurrA:      {r[9]*0.1:.1f} A")
         p(f"  [021B] LoadActivePwr:  {r[11]} W")
@@ -217,7 +223,7 @@ def scan_p02(ser, addr):
     if s=="ok":
         p(f"  [022A] GridVoltB:      {r[0]*0.1:.1f} V")
         p(f"  [022B] GridVoltC:      {r[1]*0.1:.1f} V")
-        p(f"  [023A] GridActivePwrA: {s16(r[16]) if len(r)>16 else 'N/A'} W")
+        p(f"  [0238/0239] GridCurrB/C (multi-phase): {r[14]*0.1:.1f} / {r[15]*0.1:.1f} A")
     else: p(f"  [022A-0239] -> {s}")
     time.sleep(0.1)
     r,s=read_regs(ser,addr,0x023A,10)
@@ -227,52 +233,42 @@ def scan_p02(ser, addr):
     else: p(f"  [023A-0243] -> {s}")
 
 def scan_p03(ser, addr):
-    p(); p("="*65); p("  P03 - DEVICE CONTROL (0xDF00-0xDF0D)  [READ to test existence]"); p("="*65)
-    r,s=read_regs(ser,addr,0xDF00,14)
-    if s=="ok":
-        names=["PowerOnOff","MachineReset","RestoreFactory","Rsvd0","Rsvd1","Rsvd2",
-               "UpgradeH","UpgradeL","Rsvd3","Rsvd4H","Rsvd4M","Rsvd4L","Rsvd5","BattEqualChgImm"]
-        for i,(n,v) in enumerate(zip(names,r)):
-            p(f"  [DF{i:02X}] {n:20s}: {v}")
-    else: p(f"  [DF00-DF0D] -> {s}")
-    p("  Write cmds: DF00=1:ON/0:OFF  DF01=1:Reset  DF02=0xAA:Factory/0xBB:ClearStats/0xCC:ClearFaults  DF0D=1:EqualChg")
+    p("  P03 - control commands are write-only; FC03 cannot identify an erase command.")
+    p("  V1.7 and V1.96 differ at DF02/DF05. No command test; see PROTOCOL-SRNE-V1.7.md.")
 
 def scan_p05(ser, addr):
     p(); p("="*65); p("  P05 - BATTERY SETTINGS (0xE000-0xE04D)"); p("="*65)
-    p("  NOTE: max 10 regs per read on HF2450S80H (>22 -> TIMEOUT!)")
+    def threshold(raw):
+        if nominal not in (12, 24, 36, 48) or raw in (0, 0x7FFF, 0xFFFF):
+            return f"{raw} raw (no valid scaled voltage)"
+        return f"{raw} raw = {raw * nominal / 120:.1f} V ({nominal} V pack)"
+    nominal = None
     r,s=read_regs(ser,addr,0xE000,5)
     if s=="ok":
-        bat_v=r[3]; vf=bat_v/12.0 if bat_v>0 else 2.0
+        nominal=r[3]
         p(f"  [E000] Reserved:           {r[0]}")
         p(f"  [E001] PvChgCurrMax:       {r[1]*0.1:.1f} A")
-        p(f"  [E002] BatNomCap:          {r[2]} Ah")
-        p(f"  [E003] BatNomVolt:         {bat_v} V")
+        p(f"  [E002] nominal capacity word (grey in inverter table): {r[2]}")
+        p(f"  [E003] BatNomVolt:         {nominal} V")
         p(f"  [E004] BatType:            {r[4]} = {BATTERY_TYPE.get(r[4],f'?({r[4]})')}")
     else: p(f"  [E000-E004] -> {s}")
     time.sleep(0.1)
     r,s=read_regs(ser,addr,0xE005,10)
     if s=="ok":
-        bat_v_=24; vf=bat_v_/12.0
         names=["OverVolt","ChgLimit","ConstChg","ImprovChg","Float","ImprovChgBack","OverDischgBack","UnderVolt","OverDischg","DischgLimit"]
         for i,(n,v) in enumerate(zip(names,r)):
-            p(f"  [E{5+i:03X}] {n:16s}: {v} raw = {v*0.1:.1f}V(12V) = {v*0.1*vf:.1f}V(24V)")
+            p(f"  [E{5+i:03X}] {n:16s}: {threshold(v)}")
     else: p(f"  [E005-E00E] -> {s}")
     time.sleep(0.1)
     r,s=read_regs(ser,addr,0xE00F,16)
     if s=="ok":
-        p(f"  [E00F] DischgStopSOC:      {r[0]}%")
+        p(f"  [E00F] SOC raw:            {r[0]:#06x}")
         p(f"  [E010] OverDischgDelay:    {r[1]} s")
         p(f"  [E011] ConstChgTime:       {r[2]} min")
         p(f"  [E012] ImprovChgTime:      {r[3]} min")
         p(f"  [E013] ConstChgGapTime:    {r[4]} days")
-        p(f"  [E014] TempCompCoeff:      {r[5]} mV/C/2")
-        p(f"  [E015] ChgMaxTemp:         {r[6]} C")
-        p(f"  [E016] ChgMinTemp:         {r[7]} C")
-        p(f"  [E017] DischgMaxTemp:      {r[8]} C")
-        p(f"  [E018] DischgMinTemp:      {r[9]} C")
-        p(f"  [E019] HeatStartTemp:      {r[10]} C")
-        p(f"  [E01A] HeatStopTemp:       {r[11]} C")
-        p(f"  [E01B] BatSwitchDcVolt:    {r[12]*0.1:.1f} V")
+        p(f"  [E014-E01A] invalid for inverter; raw: {r[5:12]}")
+        p(f"  [E01B] BatSwitchDcVolt:    {threshold(r[12])}")
         p(f"  [E01C] StopChgCurr:        {r[13]*0.1:.1f} A")
         p(f"  [E01D] StopChgSOC:         {r[14]}%")
         p(f"  [E01E] SocLowAlarm:        {r[15]}%")
@@ -282,11 +278,11 @@ def scan_p05(ser, addr):
     if s=="ok":
         p(f"  [E01F] SocSwToLine:        {r[0]}% (SBU mode)")
         p(f"  [E020] SocSwToBatt:        {r[1]}% (SBU mode)")
-        p(f"  [E022] BattVoltSwToInv:    {r[3]*0.1:.1f} V")
+        p(f"  [E022] BattVoltSwToInv:    {threshold(r[3])}")
         p(f"  [E023] EqualChgTimeout:    {r[4]} min")
         p(f"  [E024] LiBattActiveCurr:   {r[5]*0.1:.1f} A")
         p(f"  [E025] BMSChgLCMode:       {r[6]}")
-        def hm(v): return f"{v>>8:02d}:{v&0xFF:02d}"
+        def hm(v): return f"{v>>8:02d}:{v&0xFF:02d}" if v>>8 < 24 and v&0xFF < 60 else f"invalid {v:#06x}"
         p(f"  [E026-E027] Chg1:          {hm(r[7])}-{hm(r[8])}")
         p(f"  [E028-E029] Chg2:          {hm(r[9])}-{hm(r[10])}")
         p(f"  [E02A-E02B] Chg3:          {hm(r[11])}-{hm(r[12])}")
@@ -296,7 +292,7 @@ def scan_p05(ser, addr):
     time.sleep(0.1)
     r,s=read_regs(ser,addr,0xE02F,16)
     if s=="ok":
-        def hm(v): return f"{v>>8:02d}:{v&0xFF:02d}"
+        def hm(v): return f"{v>>8:02d}:{v&0xFF:02d}" if v>>8 < 24 and v&0xFF < 60 else f"invalid {v:#06x}"
         p(f"  [E02F-E030] Dischg2:       {hm(r[0])}-{hm(r[1])}")
         p(f"  [E031-E032] Dischg3:       {hm(r[2])}-{hm(r[3])}")
         p(f"  [E033] OnTimeDischgEn:     {r[4]}")
@@ -316,8 +312,8 @@ def scan_p05(ser, addr):
         p(f"  [E040] TimedDchg3StopSOC:  {r[1]}%")
         p(f"  [E041-E043] ChgStopVolt:   {[v*0.1 for v in r[2:5]]} V")
         p(f"  [E044-E046] DchgStopVolt:  {[v*0.1 for v in r[5:8]]} V")
-        p(f"  [E047-E049] DchgMaxPwr:    {[v*10 for v in r[8:11]]} W")
-        p(f"  [E04A-E04C] ChgMaxPwr:     {[v*10 for v in r[11:14]]} W")
+        p(f"  [E047-E049] DchgMaxPwr raw: {r[8:11]} (V1.95/96: 10 W; V1.97+: 1 W in V2.04 table)")
+        p(f"  [E04A-E04C] ChgMaxPwr raw:  {r[11:14]} (V1.96: 10 W; V2.04: 1 W)")
         p(f"  [E04D] TimedChgSource:     {r[14]} (bits: AC/gen per period)")
     else: p(f"  [E03F-E04D] -> {s}")
 
@@ -328,7 +324,6 @@ def scan_p07(ser, addr):
         pm=r[1]; op=r[4]
         p(f"  [E200] RS485 addr:         {r[0]}")
         p(f"  [E201] ParallMode:         {pm} = {['Single','1ph//','2ph//','2ph 120','2ph 180','3ph A','3ph B','3ph C'][pm] if pm<8 else pm}")
-        p(f"  [E202] Password:           {'(set)' if r[2] else '(none)'}")
         p(f"  [E204] OutputPriority:     {op} = {OUTPUT_PRIORITY.get(op,f'?({op})')}  *** OUTPUT PRIORITY ***")
         p(f"  [E205] IbattLineChgLimit:  {r[5]*0.1:.1f} A")
         p(f"  [E206] EqualChgEnable:     {r[6]}")
@@ -357,7 +352,7 @@ def scan_p07(ser, addr):
     time.sleep(0.1)
     r,s=read_regs(ser,addr,0xE215,1)
     if s=="ok":
-        meaning = {0:"off", 1:"485", 2:"CAN"}.get(r[0], "fără selecție validă")
+        meaning = {0:"off", 1:"enabled (V1.96: 485)", 2:"V1.96: CAN; unmapped in V1.7"}.get(r[0], "fără selecție validă")
         p(f"  [E215] BmsCommEnable:      0x{r[0]:04X} ({meaning})")
     else: p(f"  [E215] -> {s}")
     time.sleep(0.1)
@@ -445,13 +440,13 @@ def scan_p09(ser, addr):
     time.sleep(0.1)
     r,s=read_regs(ser,addr,0xF02C,8)
     if s=="ok":
-        p(f"  [F02C] PV->Grid today:     {r[0]*0.1:.1f} kWh")
+        p(f"  [F02C] raw:                {r[0]} (V1.7: reserved; V1.96: export today, 0.1 kWh)")
         p(f"  [F02D] BatChg today:       {r[1]} Ah  *** BAT CHG TODAY ***")
         p(f"  [F02E] BatDchg today:      {r[2]} Ah  *** BAT DCHG TODAY ***")
         p(f"  [F02F] PV today:           {r[3]*0.1:.1f} kWh  *** PV TODAY ***")
         p(f"  [F030] Load today:         {r[4]*0.1:.1f} kWh  *** LOAD TODAY ***")
         p(f"  [F031] WorkDaysTotal:      {r[5]} days")
-        p(f"  [F032-F033] GridEnergTot:  {u32(r[6],r[7])*0.1:.1f} kWh (32-bit)")
+        p(f"  [F032/F033] raw:           {r[6]} / {r[7]} (V1.7: two battery event counts; V1.96: export u32, 0.1 kWh)")
     else: p(f"  [F02C-F033] -> {s}")
     time.sleep(0.1)
     r,s=read_regs(ser,addr,0xF034,8)
@@ -469,34 +464,44 @@ def scan_p09(ser, addr):
         p(f"  [F03E] InvWork today:      {r[2]} min  *** INV WORK TODAY ***")
         p(f"  [F03F] GridWork today:     {r[3]} min")
         p(f"  [F040-F042] PowerOnTime:   {raw_rtc(r[4:7])}")
-        p(f"  [F046-F047] GridChgTotal:  {u32(r[10],r[11])} Ah")
+        p(f"  [F046-F047] Grid chg raw:  {u32(r[10], r[11])} (V1.7 July 4: 0.1 kWh; later correction / V1.96: Ah)")
         p(f"  [F048-F049] LoadLineTotal: {u32(r[12],r[13])*0.1:.1f} kWh")
         p(f"  [F04A] InvWorkTotal:       {r[14]} h  *** INV WORK TOTAL ***")
         p(f"  [F04B] GridWorkTotal:      {r[15]} h")
-        p(f"  [F04C] GridChgKwH today:   {r[16]}")
+        p(f"  [F04C] raw:                {r[16]} (V1.7: reserved; V1.96: mains charge today)")
     else: p(f"  [F03C-F04D] -> {s}")
 
 def scan_p10(ser, addr):
-    p(); p("="*65); p("  P10 - FAULT RECORDS (0xF800-0xF9F0, 32 records x 16 regs)"); p("="*65)
+    p(); p("="*65); p("  FAULT RECORDS (P09 V1.7 / P10 V1.96/V2.04)"); p("="*65)
     p("  Format: [0]=fault_code  [1-3]=time(RTC)  [4-15]=data snapshot")
     p("  fault_code=0 means empty/invalid record")
-    fault_count=0
-    for rec in range(32):
+    r, status = read_regs(ser,addr,0x001C,1)
+    raw = r[0] if status == "ok" else None
+    capacity = history_capacity(raw)
+    slots = capacity or 16
+    p(f"  FC03 001C: {raw if raw is not None else status}; scanning {slots} slots" +
+      (" (common first bank only; total capacity unknown)" if capacity is None else ""))
+    fault_count=readable=0
+    for rec in range(slots):
         base=0xF800+rec*0x10
         r,s=read_regs(ser,addr,base,16)
         if s=="ok":
             fc=r[0]
-            if fc==0:
-                p(f"  [F{base:04X}] Record {rec:2d}: EMPTY")
+            if fc not in (0xFFFF, 0x7FFF):
+                readable += 1
+            if fc in (0xFFFF, 0x7FFF):
+                p(f"  [{base:04X}] Record {rec:2d}: unavailable (0x{fc:04X})")
+            elif fc==0:
+                p(f"  [{base:04X}] Record {rec:2d}: EMPTY")
             else:
                 fault_count+=1
                 fdesc=FAULT_CODES.get(fc,f"code {fc}")
-                p(f"  [F{base:04X}] Record {rec:2d}: FAULT {fc} = {fdesc}")
+                p(f"  [{base:04X}] Record {rec:2d}: FAULT {fc} = {fdesc}")
                 p(f"           Time: {raw_rtc(r[1:4])}")
                 p(f"           Data: {[f'0x{v:04X}' for v in r[4:16]]}")
-        else: p(f"  [F{base:04X}] Record {rec:2d} -> {s}")
+        else: p(f"  [{base:04X}] Record {rec:2d} -> {s}")
         time.sleep(0.05)
-    p(); p(f"  Total fault records: {fault_count}/32")
+    p(); p(f"  Observed {fault_count} fault records in {readable}/{slots} readable slots.")
 
 AREAS = {
     'p00':[scan_p00], 'p01':[scan_p01], 'p02':[scan_p02],

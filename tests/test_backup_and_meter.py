@@ -62,7 +62,7 @@ class BatterySourceTests(unittest.TestCase):
             (0x7FFF, [0] * 4, "unknown"),
         ]:
             with self.subTest(mode=mode, faults=faults):
-                data = provenance(mode, 7, faults)
+                data = provenance(mode, 7, faults, 196)
                 self.assertEqual(data["bms_link"], key)
                 self.assertEqual("estimat" in data["battery_soc_label"], key == "open")
                 if key == "configured":
@@ -76,7 +76,7 @@ class BatterySourceTests(unittest.TestCase):
         configs = []
         for mode in (0, 1, 1):
             bridge.client.publish.reset_mock()
-            bridge.publish(provenance(mode, 7, [0] * 4), PROFILE)
+            bridge.publish(provenance(mode, 7, [0] * 4, 196), PROFILE)
             configs.append(
                 {
                     c.args[0]: json.loads(c.args[1])
@@ -107,7 +107,7 @@ class MeterTests(unittest.TestCase):
         self.meter = GridImportMeter(self.directory)
         self.now = 100000.0
         self.data = dict(
-            PROFILE, timestamp="2026-11-29T10:29:49", rtc_day="24-11-29", battery_v_ref_v=27.9
+            PROFILE, protocol_version_raw=196, timestamp="2026-11-29T10:29:49", rtc_day="24-11-29", battery_v_ref_v=27.9
         )
 
     def sample(self, words, **fields):
@@ -173,11 +173,12 @@ class MeterTests(unittest.TestCase):
             self.sample(None, rtc_day=None, grid_charge_today_ah=0, grid_load_today_kwh=2),
         )
         self.assertFalse(list(self.directory.iterdir()))
-        # First valid response was zero, then the inverter reports a large pre-existing total.
-        self.assertEqual(self.sample([0, 0, 0, 0])["neighbor_import_total_kwh"], 0)
-        self.assertNotIn("neighbor_import_total_kwh", self.sample([6000, 0, 9000, 0]))
-        self.assertEqual(self.sample([6000, 0, 9001, 0])["neighbor_import_total_kwh"], 0)
-        self.assertEqual(self.sample([6001, 0, 9001, 0])["neighbor_import_total_kwh"], 0.028)
+        # Zero-filled optional words alone don't identify lifetime counters or create a file.
+        self.assertNotIn("neighbor_import_total_kwh", self.sample([0, 0, 0, 0]))
+        self.assertFalse(list(self.directory.iterdir()))
+        self.assertEqual(self.sample([6000, 0, 9000, 0])["neighbor_import_total_kwh"], 0)
+        self.assertEqual(self.sample([6000, 0, 9001, 0])["neighbor_import_total_kwh"], 0.1)
+        self.assertEqual(self.sample([6001, 0, 9001, 0])["neighbor_import_total_kwh"], 0.128)
         self.assertIsNone(lifetime_counts([0x7FFF] * 4))
         self.assertEqual(app.parse_f034([0xFFFF, 0x7FFF, 0xFFFF, 0]), {"battery_discharge_total_ah": 65535})
 

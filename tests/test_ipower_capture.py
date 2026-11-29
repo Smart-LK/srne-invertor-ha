@@ -173,7 +173,8 @@ class CaptureTests(unittest.TestCase):
                 # Previous year, last month, in slot 0. Invalid date in slot 2 is still a fault.
                 records = [[4, 0x170C, 0x1F00, 0], [1, *captured], [31, 0x1802, 0x1E00, 0]]
                 mb.read_registers.side_effect = [r + [0] * 12 for r in records] + [[0] * 16] * 29
-                history = app.FaultHistory(mb, base).refresh().state()
+                # Synthetic complete 32-slot map for ordering; 001C was NOT in the captures.
+                history = app.FaultHistory(mb, base, protocol_raw=196).refresh().state()
                 latest, older, invalid = history["fault_history"]
                 self.assertEqual([latest["code"], older["code"], invalid["code"]], [1, 4, 31])
                 self.assertEqual(history["fault_count"], 3)

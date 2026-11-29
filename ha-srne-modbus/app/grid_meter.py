@@ -14,6 +14,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from meter_math import VoltageInterval, observed_vbat, plausible_delta, save_index
+from protocol_revision import MODERN_MAPS
 from rtc import valid_day_key
 
 _LOGGER = logging.getLogger(__name__)
@@ -140,7 +141,15 @@ class GridImportMeter:
         daily = None
         if data.get("grid_charge_today_ah") is not None and data.get("grid_load_today_kwh") is not None:
             daily = data["grid_charge_today_ah"], round(data["grid_load_today_kwh"] * 10)
-        source = current.source if current else "total"
+        # July 4 V1.7 says F046 is 0.1 kWh; a later revision under the SAME
+        # version says Ah. F03C/F03D agree in both editions. Don't feed an
+        # ambiguous lifetime word into a persistent Ah index, even on upgrade.
+        qualified_totals = data.get("protocol_version_raw") in MODERN_MAPS
+        if current and current.source == "total" and not qualified_totals:
+            self.candidate, self.voltage = None, VoltageInterval()
+            data["neighbor_meter_status"] = "Index cumulativ păstrat, dar suspendat: 001C nu confirmă unitatea Ah la F046."
+            return
+        source = current.source if current else ("total" if qualified_totals else "daily")
         dated_counts = daily if day else None
         counts = lifetime_counts(read_totals()) if source == "total" else dated_counts
         if (
@@ -150,7 +159,7 @@ class GridImportMeter:
             and any(t < d for t, d in zip(counts, daily))
         ):
             counts = None  # a lifetime component smaller than today's is not credible
-        if current is None and (counts is None or counts == (0, 0) and dated_counts is not None):
+        if current is None and (counts is None or counts == (0, 0)):
             counts, source = dated_counts, "daily"  # choose once: no source switch on a transient timeout
         if counts is None:
             self.voltage = VoltageInterval()

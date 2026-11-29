@@ -135,7 +135,7 @@ class PanelTests(unittest.TestCase):
         def record(code, month, day):
             return [code, 24 << 8 | month, day << 8 | 12, 0] + [0] * 12
         mb = Mock(); mb.read_registers.side_effect = [record(21, 11, 5), record(1, 2, 31), record(14, 11, 1)] + [[0] * 16] * 29
-        p10 = app.FaultHistory(mb)
+        p10 = app.FaultHistory(mb, protocol_raw=196)
         history = p10.refresh().state()
         self.assertEqual(history["fault_count"], 3)
         self.assertIn("Ventilator", history["latest_fault_desc"])
@@ -264,7 +264,8 @@ class IngressTests(unittest.TestCase):
             self.assertEqual(self.request("GET", "/api/panel")[0], 200)
             for route in panel_web.ROUTES:
                 self.assertEqual(self.request("GET", route)[0], 200)
-            self.bridge.publish({"panel": {"01": "Prioritate rețea (UTI)"}}, PROFILE)
+            self.bridge.cfg["fault_history_clear_map"] = "v1_7"
+            self.bridge.publish({"protocol_version_raw": 170, "panel": {"01": "Prioritate rețea (UTI)"}}, PROFILE)
             status, response = self.request("GET", "/api/panel")
             snapshot = json.loads(response); self.assertFalse(snapshot["writable"]); self.assertIn("Acumulator", snapshot["menu"])
             self.assertTrue(snapshot["can_unlock"])

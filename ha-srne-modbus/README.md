@@ -3,6 +3,8 @@
 Pentru Easun SMX/ISI Max II 3,6 kW / 24 V (HF2450S80H, APP V6.64).
 **[Instalare, actualizare și diagnostic](DOCS.md)** · **[Panoul LCD: meniuri, erori și estimări](PANEL.md)**.
 
+[Audit complet: fiecare grup din sinteza ASF/ASP, V2.04 și dovezile HF](AUDIT-REGISTRE-HF.md).
+
 Wyse → USB A-B → invertor: SRNE Modbus RTU 9600 8N1, slave 1, un singur master. JBD ↔ invertor pe RS485/SRNE rămâne conectat; **portul WiFi/SmartESS rămâne gol**. Nu folosi Pylontech sau Voltronic PI30.
 
 Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[adresă zecimală, număr de registre]`, maximum 32. Adresele din tabel sunt hexazecimale. Exemplu: 256 = `0x0100` (SOC), 257 = `0x0101` (Vbat), 263 = `0x0107` (Vpv). Acestea se **citesc**, nu se scriu. Scrierile FC06/FC16 sunt dezactivate implicit.
@@ -15,7 +17,7 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 |--------|-----------|-------|------|
 | 0x0100 | SOC acumulator | % | BMS prin invertor în buclă închisă; estimat de invertor când E215 = 0. |
 | 0x0101 | Tensiune acumulator | x0.1 V | BMS prin invertor în buclă închisă; tensiune din invertor fără buclă. |
-| 0x0102 | Curent acumulator | semnat, ×0,1 A | negativ = încărcare |
+| 0x0102 | Curent acumulator | semnat, ×0,1 A | semnul brut; sensul diferă între ediții, nu se inversează |
 | 0x0107 | Tensiune PV1 | x0.1 V | |
 | 0x0108 | Curent PV1 | x0.1 A | |
 | 0x0109 | Putere PV1 | W | |
@@ -25,11 +27,14 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 
 ### P02 — Date AC (fast poll)
 
-**0x0210 x 16 — Format v1.96 (confirmat):**
+**0x0210 x 16 — dispunere verificată pe acest HF (nu identifică ediția la 001C):**
 
 | Adresa | Descriere | Scala |
 |--------|-----------|-------|
 | 0x0210 | **MachineState v1.96** | 4 = rețea (bypass), 5 = invertor, 6/7 = transfer spre rețea / spre invertor |
+| 0x0212 | Tensiune magistrală DC | ×0,1 V |
+| 0x0214 | Curent intrare rețea (cuvânt raportat) | ×0,1 A |
+| 0x0217 | Curent inductiv invertor, nu curentul sarcinii | ×0,1 A |
 | 0x0213 | Tensiune retea | x0.1 V |
 | 0x0215 | Frecventa retea | x0.01 Hz |
 | 0x0216 | Tensiune AC out | x0.1 V |
@@ -72,7 +77,7 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 | F04B | Timp total pe rețea | h | panou/MQTT state |
 | F04A | Inv work total | h | total_increasing |
 
-**Contor AC-in (din 3.3.0):** în plus față de scanarea de bază, pe profilul recunoscut se încearcă totalurile de protocol F046–F049 (Ah din rețea, kWh pentru consumatori din rețea). F03C/F03D + RTC constituie alternativa zilnică la inițializare. F032–F033 sunt **export**, nu import. [Calcul, persistență și verificare cu contorul fizic](PANEL.md#contor-import-energie-ac).
+**Contor AC-in (din 3.3.0):** în plus față de scanarea de bază, pe profilul recunoscut cu `001C=196` sau `204` se pot folosi totalurile de protocol F046–F049 (Ah din rețea, kWh pentru consumatori din rețea). F03C/F03D + RTC constituie alternativa zilnică la inițializare. F032–F033 nu sunt import; în hărțile recente sunt export. Fără ediție confirmată, un index cumulativ deja salvat se suspendă, nu se resetează. [Calcul, persistență și verificare cu contorul fizic](PANEL.md#contor-import-energie-ac).
 
 ### P10 — Fault Records (F800-F9F0)
 

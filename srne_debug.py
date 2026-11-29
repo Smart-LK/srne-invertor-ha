@@ -17,8 +17,8 @@ Arhitectura bus:
   invertorul. Receive-ul filtreaza raspunsurile dupa addr=0x01 + CRC.
 
 Changelog:
-  v1.4 - Ibat interpretat ca signed int16 (negativ=incarcare)
-         eliminat 0x0113 si 0x0121 din test complet (nu exista pe HF2450S80H)
+  v1.4 - Ibat interpretat ca signed int16; convenția de sens diferă între ediții
+         eliminat 0x0113 si 0x0121 din test complet (nesusținute de proba locală)
   v1.3 - log relativ la folder script
   v1.2 - log in fisier, filtrare dupa adresa slave
   v1.1 - receive inteligent, citire 0x0100 x 15 regs

@@ -38,6 +38,8 @@ from panel import (BY_COMMAND, CURRENT_LIMITS, LIMIT_BY_COMMAND, MODEL, ON_OFF, 
                    SETTINGS_BY_COMMAND, active_faults, catalog, complete_faults, supported_profile)
 from panel_session import EDIT_SECONDS, PanelSession
 from panel_web import start_ingress
+from protocol_revision import CLEAR_MAPS, MODERN_MAPS, clear_blocked, read_revision, version_text
+from register_diagnostics import DiagnosticSurvey, dc_observations
 from rtc import BASE_REQUIRED, YEAR_BASES, decode_clock, encode_clock, known_base
 from setting_result import SettingResult
 
@@ -63,6 +65,8 @@ DEFAULTS = {
     "write_lock":          False,  # optional absolute FC03-only policy, including Ingress
     "energy_voltage_mode": "interval",
     "rtc_year_mode":       "unconfirmed",
+    "fault_history_clear_map": "disabled",
+    "read_extended_diagnostics": False,
     "allow_service_commands": False,
     "mqtt_write_allowlist": DEFAULT_MQTT_TARGETS,
     "write_limit_total_a": 0,
@@ -93,6 +97,10 @@ def load_config(options_path="/data/options.json") -> dict:
         raise ValueError("allow_service_commands trebuie să fie true sau false")
     if not isinstance(cfg["rtc_year_mode"], str) or cfg["rtc_year_mode"] not in YEAR_BASES:
         raise ValueError("rtc_year_mode: alege unconfirmed, base_2002 sau base_2000.")
+    if cfg["fault_history_clear_map"] not in ("disabled", *CLEAR_MAPS.values()):
+        raise ValueError("fault_history_clear_map: alege disabled, v1_7, v1_96 sau v2_04.")
+    if not isinstance(cfg["read_extended_diagnostics"], bool):
+        raise ValueError("read_extended_diagnostics trebuie să fie true sau false")
     menus = cfg["mqtt_write_allowlist"]
     if (not isinstance(menus, list) or any(not isinstance(n, str) or n not in MQTT_TARGET.values() for n in menus)
             or len(menus) != len(set(menus))):
@@ -339,10 +347,8 @@ def scaled_word(regs, idx, divisor):
 def parse_p01_dc(regs: list) -> dict:
     """P01 0x0100 x 15. 0102 is signed: 0xFFFF is a valid −0.1 A."""
     soc = unsigned_word(regs, 0)
-    ibat = _s16(regs[2]) if len(regs) > 2 and regs[2] != 0x7FFF else None
+    ibat = _s16(regs[2]) if len(regs) > 2 and regs[2] != 0x7FFF and not all(map(_is_unset, regs)) else None
     cs = unsigned_word(regs, 11)
-    if cs is not None:
-        cs &= 0xFF
     return {
         "battery_soc": soc if soc is not None and soc <= 100 else None,
         "battery_voltage": scaled_word(regs, 1, 10),
@@ -361,6 +367,8 @@ def parse_p02_ac_v196(regs: list) -> dict:
     return {
         "machine_state": MACHINE_STATE_V196.get(ms, f"?({ms})") if ms is not None else None,
         "machine_state_code": ms,
+        "bus_voltage": scaled_word(regs, 2, 10), "grid_current": scaled_word(regs, 4, 10),
+        "inverter_inductive_current": scaled_word(regs, 7, 10),  # 0217, NOT 0219 load current
         "grid_voltage": scaled_word(regs, 3, 10), "grid_frequency": scaled_word(regs, 5, 100),
         "ac_output_voltage": scaled_word(regs, 6, 10), "ac_output_current": scaled_word(regs, 9, 10),
         "ac_output_frequency": scaled_word(regs, 8, 100),
@@ -372,7 +380,11 @@ def parse_p02_ac_v196(regs: list) -> dict:
 
 def parse_p02_old_temps(regs: list, year_base=None) -> dict:
     """P02 0x0204 x 31. SINGURUL mod de citire temperaturi pe HF2450S80H."""
-    def r(a): return regs[a-0x0204] if 0<=a-0x0204<len(regs) else 0
+    def temperature(address):
+        idx = address - 0x0204
+        if idx >= len(regs) or regs[idx] == 0x7FFF or all(map(_is_unset, regs[28:31])):
+            return None
+        return _s16(regs[idx]) / 10  # signed: ffff can mean -0.1 °C in a valid temperature group
     clock_words = regs[8:11]  # 020C–020E within the 0204 frame
     rtc = decode_clock(clock_words, year_base)
     return {
@@ -380,9 +392,9 @@ def parse_p02_old_temps(regs: list, year_base=None) -> dict:
         "rtc_raw_time": rtc.raw_label if rtc else None,
         "rtc_day": rtc.day_key if rtc else None,
         "rtc_words": clock_words if len(clock_words) == 3 else None,
-        "temp_dc_side":     round(_s16(r(0x0220))*0.1, 1),
-        "temp_ac_side":     round(_s16(r(0x0221))*0.1, 1),
-        "temp_transformer": round(_s16(r(0x0222))*0.1, 1),
+        "temp_dc_side": temperature(0x0220),
+        "temp_ac_side": temperature(0x0221),
+        "temp_transformer": temperature(0x0222),
     }
 
 
@@ -426,7 +438,7 @@ def parse_battery_settings(r1, r2, r3) -> dict:
         if not _is_unset(pv_max):
             result["bat_pv_chg_max_a"] = round(pv_max * 0.1, 1)  # E001, 0.1 A
         if not _is_unset(capacity):
-            result["bat_nominal_cap_ah"] = capacity
+            result["bat_nominal_cap_raw"] = capacity  # E002 grey/invalid for inverter, not measured Ah
         if nominal in (12, 24, 36, 48):
             result["bat_nominal_volt_v"] = bat_v = nominal
         if not _is_unset(bt):
@@ -447,7 +459,7 @@ def battery_thresholds(bat_v, r2, r3):
             if not _is_unset(r2[i]) and r2[i] > 0:
                 result[name] = round(r2[i]*0.1*vf, 1)
     if r3:
-        for idx, name in enumerate(("bat_dischg_stop_soc", "bat_overdischg_delay_s", "bat_const_chg_time_min",
+        for idx, name in enumerate(("bat_stop_soc_raw", "bat_overdischg_delay_s", "bat_const_chg_time_min",
                                     "bat_improve_chg_time_min", "bat_equal_interval_days")):
             if idx < len(r3) and not _is_unset(r3[idx]):
                 result[name] = r3[idx]
@@ -467,6 +479,12 @@ def parse_inverter_settings(output, charging) -> dict:
                         if raw.get(s.register) in s.options}}
     result["panel_unknown"] = {s.number: raw[s.register] for s in SETTINGS
                                if s.register in raw and raw[s.register] not in s.options}
+    if 1 <= raw.get(0xE200, 0) <= 254:
+        result["rs485_address_setting"] = raw[0xE200]
+    if 0xE201 in raw:
+        result["parallel_mode_raw"] = raw[0xE201]  # 0x0060 is not "stand-alone/0"
+    if raw.get(0xE213) in ON_OFF:
+        result["fault_recording_enabled"] = bool(raw[0xE213])  # observation only, NOT erase
     if raw.get(0xE206) in ON_OFF:
         result["equalization_enabled"] = ON_OFF[raw[0xE206]]
     for reg, key, enum in ((0xE204, "output_priority", OUTPUT_PRIORITY),
@@ -493,7 +511,7 @@ def read_product_info(mb: ModbusRTU) -> dict:
     """P00: citit o data la startup."""
     info={}
     r=mb.read_registers(0x000A,2)
-    if r: info["product_type_code"]=r[1]
+    if r and len(r) == 2 and not _is_unset(r[1]): info["product_type_code"]=r[1]
     time.sleep(0.1)
     r=mb.read_registers(0x0014,3)
     if r:
@@ -502,7 +520,11 @@ def read_product_info(mb: ModbusRTU) -> dict:
                 info[key] = round(word / 100, 2)
     time.sleep(0.1)
     r=mb.read_registers(0x001A,2)
-    if r: info["model_code"]=r[1]
+    if r and len(r) == 2:
+        if 1 <= r[0] <= 254:
+            info["rs485_address_reported"] = r[0]
+        if not _is_unset(r[1]):
+            info["model_code"] = r[1]
     time.sleep(0.1)
     r=mb.read_registers(0x0021,20)
     if r: info["cpu_build_time"]=_dec_str(r)
@@ -525,13 +547,20 @@ def read_fast(mb: ModbusRTU, retry_dc=False, *, year_base=None) -> dict | None:
         r=mb.read_registers(*BLOCKS["dc"])  # one FC03 retry on an established link; never retry a write
     if r is None: return None
     result["_vbat_at"] = time.time()  # capture Vbat at the DC read, not after slower optional blocks
+    result["_dc_variant"] = r[3:7]  # same frame; decode only after identifying the model/edition
     result.update(parse_p01_dc(r)); time.sleep(0.12)
     r=mb.read_registers(*BLOCKS["ac"])
-    if r:
+    if r and len(r) == 16 and not all(map(_is_unset, r)):
         result["_ac_at"] = time.monotonic()
         result.update(parse_p02_ac_v196(r)); time.sleep(0.12)
     r=mb.read_registers(*BLOCKS["rtc_temperatures"])
     if r:
+        # iPower's 0204×31 contains the entire same-address AC frame. If the
+        # short AC request failed, recover this poll only, with no extra I/O.
+        ac = r[12:28]
+        if "_ac_at" not in result and len(ac) == 16 and any(w not in (0, 0x7FFF, 0xFFFF) for w in ac):
+            result["_ac_at"] = time.monotonic()
+            result.update(parse_p02_ac_v196(ac))
         result.update(parse_p02_old_temps(r, year_base))
     codes = r[:4] if r else None
     if not complete_faults(codes):
@@ -609,6 +638,10 @@ SENSORS = [
     ("pv_power","W","power","Putere PV","mdi:solar-power",None,0,None),
     ("pv_energy_today_kwh","kWh","energy","Energie PV Azi","mdi:solar-power",None,1,"total_increasing"),
     ("pv_energy_total_kwh","kWh","energy","Energie PV Total","mdi:solar-power",None,1,"total_increasing"),
+    ("protocol_version",None,None,"Versiune protocol Modbus (001C)","mdi:identifier","diagnostic",None,""),
+    ("bus_voltage","V","voltage","Tensiune magistrală DC","mdi:current-dc","diagnostic",1,None),
+    ("grid_current","A","current","Curent intrare rețea (faza A)","mdi:current-ac","diagnostic",1,None),
+    ("inverter_inductive_current","A","current","Curent inductiv invertor (faza A)","mdi:current-ac","diagnostic",1,None),
     # AC Output
     ("ac_output_voltage","V","voltage","Tensiune AC Out","mdi:power-plug",None,1,None),
     ("ac_output_frequency","Hz","frequency","Frecventa AC Out","mdi:sine-wave",None,2,None),
@@ -643,7 +676,7 @@ SENSORS = [
     ("cpu_build_time",None,None,"Firmware Build Date","mdi:calendar-clock","diagnostic",None,""),
     # Battery settings (slow poll)
     ("bat_pv_chg_max_a","A",None,"36_Limită de încărcare din panouri","mdi:solar-panel","diagnostic",1,""),
-    ("bat_nominal_cap_ah","Ah",None,"Capacitate nominală acumulator","mdi:battery","diagnostic",0,""),
+    ("bat_nominal_cap_ah","Ah",None,"Capacitate nominală acumulator (neconfirmată)","mdi:battery","diagnostic",0,""),
     ("bat_nominal_volt_v","V",None,"Tensiune nominală acumulator","mdi:battery","diagnostic",0,""),
     ("bat_type",None,None,"08_Profil acumulator","mdi:battery-heart","diagnostic",None,""),
     ("bat_float_chg_volt_v","V","voltage","11_Tensiune de menținere","mdi:battery-charging","diagnostic",1,""),
@@ -747,6 +780,9 @@ def publish_discovery(client, cfg: dict, pi: dict, bms_link="unknown", *, batter
                                              "'consumatori_kwh': value_json.get('neighbor_load_kwh'), 'incarcare_ah': value_json.get('neighbor_charge_ah'), "
                                              "'incarcare_kwh': value_json.get('neighbor_charge_kwh'), 'vref_v': value_json.get('neighbor_meter_vref_v'), 'conversie': value_json.get('neighbor_conversion'), "
                                              "'tensiune_folosita_v': value_json.get('neighbor_conversion_v')} | tojson }}")
+        if key == "protocol_version":
+            p["json_attributes_topic"] = state
+            p["json_attributes_template"] = "{{ {'001C_raw': value_json.get('protocol_version_raw')} | tojson }}"
         if key in ("panel_access", "fault_count"):
             # Attach only the small menu/history object, never the whole state.
             attr, field = ("parametri", "panel") if key == "panel_access" else ("inregistrari", "fault_history")
@@ -862,8 +898,10 @@ def publish_discovery(client, cfg: dict, pi: dict, bms_link="unknown", *, batter
         if MQTT_TARGET[key] not in cfg["mqtt_write_allowlist"] or (key in SERVICE_COMMANDS and not cfg["allow_service_commands"]):
             access = {**common, "availability_template": "offline"}
         elif key == "clear_faults":
-            has_history = "(value_json.get('fault_count') is number and value_json.fault_count > 0 and not value_json.get('fault_clear_held'))"
+            has_history = "(value_json.get('fault_count') is number and value_json.fault_count > 0 and not value_json.get('fault_clear_held') and not value_json.get('fault_clear_blocked', true))"
             access = {"device": common["device"], **menu_availability(has_history)}
+        elif key == "clear_stats":
+            access = {"device": common["device"], **menu_availability(f"value_json.get('protocol_version_raw') in {sorted(MODERN_MAPS)}")}
         elif key == "sync_clock":
             # rtc_datetime exists only for a valid RTC and an explicitly chosen base.
             access = {"device": common["device"], **menu_availability("value_json.get('rtc_datetime')")}
@@ -995,6 +1033,9 @@ def perform_command(mb, bridge, request, history):
     elif key == "sync_clock":
         message = mb.sync_rtc(permitted, YEAR_BASES[bridge.cfg["rtc_year_mode"]])
     else:
+        if key == "clear_stats" and read_revision(mb) not in MODERN_MAPS:
+            bridge.report("Ștergere statistici blocată: 001C nu confirmă harta V1.96/V2.04. Nu am scris.")
+            return
         if key == "equalize":
             battery = mb.read_registers(*BLOCKS["battery_model"])
             if not battery or battery[4] not in (1, 2) or read_setting(mb, 0xE206) != 1:
@@ -1212,10 +1253,12 @@ class MqttBridge:
                         raise ValueError(reason)
                     expected = setting.observed_word(sample.get(setting.field))  # FC03 compare-and-set, not rounding
             if key == "clear_faults":
+                if reason := clear_blocked(self.fresh_sample().get("protocol_version_raw"), self.cfg["fault_history_clear_map"]):
+                    raise RuntimeError(reason)
                 if self.clearing_history.is_set():
                     raise RuntimeError("Ștergerea istoricului este deja în curs; așteaptă rezultatul recitirii.")
                 if self.fresh_sample().get("fault_clear_held"):
-                    raise RuntimeError("Istoric neschimbat după ACK. Recitește istoricul; nu am repetat ștergerea.")
+                    raise RuntimeError("Ștergere suspendată după ACK. Recitește istoricul; nu am repetat scrierea.")
                 self.clearing_history.set()  # mark busy before handing over to the serial owner
             try:
                 self.pending.put_nowait(Request(key, value, self.generation, time.monotonic() + 15, lease,
@@ -1311,8 +1354,10 @@ def poll_session(mb, bridge, cfg):
     grid_meter = GridImportMeter()
     backup = BackupSupply()
     year_base = YEAR_BASES[cfg["rtc_year_mode"]]
-    history = FaultHistory(mb, year_base)
-    next_slow = next_fault = 0
+    history = FaultHistory(mb, year_base, clear_map=cfg["fault_history_clear_map"])
+    survey = DiagnosticSurvey() if cfg["read_extended_diagnostics"] else None
+    protocol_word = None
+    next_slow = next_fault = next_protocol = 0
     thresholds, refresh_lcd = {}, False
     previous_codes = previous_bms_status = None
 
@@ -1331,7 +1376,22 @@ def poll_session(mb, bridge, cfg):
         if not product_info.get("serial_number"):
             logging.warning("Serie necitită (0x0035): amân discovery, reîncerc; continui telemetria.")
 
-        data.update(product_info)
+        eligible = supported_profile(product_info)
+        if start >= next_protocol:
+            raw = read_revision(mb)
+            if next_protocol == 0 or raw != protocol_word:
+                word = f"{raw} (0x{raw:04X})" if raw is not None else "necitit"
+                logging.info("Protocol RS485: FC03 0x001C × 1 → %s", word)
+            protocol_word = raw
+            next_protocol = start + (cfg["slow_poll_interval"] if version_text(raw) else 60)
+        revision = protocol_word if eligible else None  # version counters are not global across SRNE models
+        history.observe_revision(revision)
+        data.update(product_info, protocol_version_raw=protocol_word, protocol_version=version_text(protocol_word),
+                    fault_clear_blocked=clear_blocked(revision, cfg["fault_history_clear_map"]))
+        dc = data.pop("_dc_variant", None)
+        if revision not in MODERN_MAPS:
+            data.pop("pv_total_power", None)  # 010A is a controller command in the July edition; 0109 remains live
+            data.pop("pv_to_grid_today_kwh", None)  # F02C is reserved in the July V1.7 table
         data["rtc_year_base"] = year_base
         day = data.get("rtc_day")
         if day and day != slow_day:
@@ -1341,6 +1401,12 @@ def poll_session(mb, bridge, cfg):
             next_slow = 0
         data.update(slow_data)
         data.update(read_panel(mb))
+        diagnostics = survey is not None and eligible and data.get("bat_nominal_volt_v") == 24
+        if diagnostics:
+            survey.select(revision)
+            data["register_diagnostics"] = survey.rows.copy()
+            if dc and len(dc) == 4:
+                data["register_diagnostics"]["0103"] = dc_observations(dc, revision)
         # Replace, never merge, the last P05 snapshot. In R/W external LCD/BMS
         # changes become visible at the fast poll rate. Even if the lease ends
         # mid-command, refresh the whole group once (08 may change many fields).
@@ -1349,10 +1415,13 @@ def poll_session(mb, bridge, cfg):
             thresholds = read_lcd_thresholds(mb, data)
         refresh_lcd = False
         data.update(thresholds)
+        cutoff = thresholds.get("bat_stop_soc_raw")
+        if revision in MODERN_MAPS and cutoff is not None and cutoff <= 100:
+            data["bat_dischg_stop_soc"] = cutoff  # earlier tables describe packed cutoffs, greyed out
         # Two LCD menus and the live fault slots from the same poll, not cached P10.
         faults = data.get("fault_codes_raw")
-        if supported_profile(product_info):
-            data.update(read_bms_state(mb, BLOCKS, faults))
+        if eligible:
+            data.update(read_bms_state(mb, BLOCKS, faults, revision))
         else:
             data.update(provenance(None, None, faults))
         if data["bms_loop_status"] != previous_bms_status:
@@ -1362,7 +1431,7 @@ def poll_session(mb, bridge, cfg):
         max_gap = freshness_limit(cfg)
         conversion = {"mode": cfg["energy_voltage_mode"], "max_gap": max_gap, "now": data.pop("_vbat_at", None)}
         battery_energy.apply(data, **conversion)
-        if supported_profile(product_info):
+        if eligible:
             grid_meter.apply(data, lambda: mb.read_registers(*BLOCKS["grid_import_totals"]), **conversion)
         ac_at = data.pop("_ac_at", None)
         data["ac_load_source"] = ac_load_source(data, ac_at, max_gap)
@@ -1378,17 +1447,19 @@ def poll_session(mb, bridge, cfg):
             if not editing:
                 thresholds = read_lcd_thresholds(mb, data)
             delay = cfg["slow_poll_interval"]
-            if supported_profile(product_info) and not {"bat_float_chg_volt_v", "bat_over_dischg_volt_v"} <= thresholds.keys():
+            if eligible and not {"bat_float_chg_volt_v", "bat_over_dischg_volt_v"} <= thresholds.keys():
                 delay = min(delay, 60)  # don't wait an hour to establish Vref after a transient P05 timeout
             next_slow = time.monotonic() + delay
         codes = data.get("fault_codes_raw")
         changed = codes is not None and codes != previous_codes
         if codes is not None:
             previous_codes = codes
-        if start >= next_fault or changed:
+        if history.latest is None or start >= next_fault or changed:
             scan = history.refresh()
-            next_fault = start + (cfg["slow_poll_interval"] if scan.complete else 60)
+            next_fault = start + (60 if scan.needs_retry else cfg["slow_poll_interval"])
 
+        if diagnostics and not editing and bridge.panel.active_lease() is None:
+            survey.step(mb, time.monotonic(), cfg["slow_poll_interval"])  # optional FC03, after live publication
         request = bridge.wait_command(max(0, start + cfg["poll_interval"] - time.monotonic()))
         if request is not None and request.key == "read_history":
             if (request.generation != bridge.generation or time.monotonic() >= request.deadline
@@ -1396,9 +1467,9 @@ def poll_session(mb, bridge, cfg):
                 bridge.report("Recitire expirată; nu am scris.")
             else:
                 scan = history.refresh()  # FC03 only, works with write_lock: true
-                result = f"{len(scan.records)} înregistrări" if scan.complete else "citire incompletă"
-                bridge.report(f"Istoric recitit: {result} ({scan.slots_read}/{scan.capacity} poziții). Fără scriere.")
-                next_fault = time.monotonic() + (cfg["slow_poll_interval"] if scan.complete else 60)
+                result = f"{len(scan.records)} înregistrări" + ("" if scan.complete else " în pozițiile lizibile")
+                bridge.report(f"Istoric recitit: {result} ({scan.coverage}). Fără scriere.")
+                next_fault = time.monotonic() + (60 if scan.needs_retry else cfg["slow_poll_interval"])
             continue
         if request is not None:
             mb.write_guard = partial(bridge.permits, request)
@@ -1416,7 +1487,9 @@ def poll_session(mb, bridge, cfg):
                 mb.write_guard = deny_write
                 if request.key == "clear_faults":
                     bridge.clearing_history.clear()
-            if request.key == "clear_faults" and (history.latest is None or not history.latest.complete):
+            if request.key == "clear_faults" and history.latest is None:
+                next_protocol = next_fault = 0  # 001C may have changed during the preflight
+            elif request.key == "clear_faults" and history.latest.needs_retry:
                 next_fault = 0
             refresh_lcd = request.key in LCD_BY_COMMAND
             # Poll immediately: selectors, counters and active faults reflect
@@ -1431,7 +1504,7 @@ def main():
     cfg = load_config()
     logging.basicConfig(level=cfg["log_level"], stream=sys.stdout,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    logging.info("SRNE Invertor Modbus v3.6.3 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
+    logging.info("SRNE Invertor Modbus v3.7.0 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
                  cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], cfg["read_only"], cfg["write_lock"], cfg["mqtt_topic_prefix"])
     mb = ModbusRTU(cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], read_only=cfg["write_lock"], write_guard=deny_write)
     bridge = MqttBridge(cfg)

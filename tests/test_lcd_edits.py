@@ -78,7 +78,7 @@ class ManualLCDTests(unittest.TestCase):
         # A valid E215 (including zero) on another unit remains diagnostic;
         # neither its family word nor a transcribed token authorizes a write.
         for code in (0, 1, 2):
-            observed = app.provenance(code, 7, [0] * 4)
+            observed = app.provenance(code, 7, [0] * 4, 196)
             row = next(r for r in catalog(app.DEFAULTS, observed)["Acumulator"] if r["number"] == "32")
             self.assertNotIn("command", row)
             self.assertNotIn("options", row)
@@ -86,7 +86,7 @@ class ManualLCDTests(unittest.TestCase):
             mb = RegisterImage({0xE215: code})
             self.assertEqual(app.change_setting(mb, LCD_BY_NUMBER["32"], 1, lambda: True).status, "blocked")
             self.assertEqual(mb.frames, [])
-        readable = PROFILE | app.provenance(1, 7, [0] * 4)
+        readable = PROFILE | app.provenance(1, 7, [0] * 4, 196)
         text = csv_io.export_csv(readable, app.DEFAULTS).decode("utf-8-sig").replace(";485;", ";SLA;")
         plan, changes = csv_io.preview_csv(text, readable, app.DEFAULTS)
         self.assertEqual(next(r for r in plan["rows"] if r["number"] == "32")["status"], "Numai citire")
@@ -239,7 +239,7 @@ class ManualLCDTests(unittest.TestCase):
         b.wait_command.side_effect = update
         with patch.object(app, "read_fast", side_effect=[basic.copy(), basic.copy(), None]), \
              patch.object(app, "read_product_info", return_value=PROFILE), patch.object(app, "read_slow", return_value={}), \
-             patch.object(app, "FaultHistory"), patch.object(app, "BatteryEnergy"), patch.object(app, "GridImportMeter"), \
+             patch.object(app, "BatteryEnergy"), patch.object(app, "GridImportMeter"), \
              patch.object(app, "BackupSupply"):
             with self.assertRaises(app.serial.SerialException):
                 app.poll_session(mb, b, app.DEFAULTS)

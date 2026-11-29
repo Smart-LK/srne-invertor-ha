@@ -1,5 +1,12 @@
 # Changelog — SRNE Invertor Modbus HA Addon
 
+## [3.7.0] — 2026-11-29
+
+- [Audit complet al hărții ASF/ASP și al modificărilor din V2.04](AUDIT-REGISTRE-HF.md) față de capturile HF. În HA apar versiunea `001C`, tensiunea magistralei `0212`, curentul rețelei `0214` și curentul inductiv `0217` distinct de `0219`. Fără alt master sau comandă nouă de configurare a bateriei.
+- Filă **Diagnostic protocol**, citiri extinse **dezactivate implicit**. Cu acord explicit, numai FC03 pe profilul de 24 V; valori nominale iPower, programe și extensii conform ediției, cu limitele de putere în unitatea corectă. Nici datele BMS, nici contoarele kWh noi nu înlocuiesc sursele și statisticile existente.
+- Istoric: capacitate raportată separat de pozițiile lizibile; fără total sau ultimă eroare la citire incompletă. Ștergere **dezactivată implicit**, hartă exactă + reconfirmare `001C` + R/W; V1.7 din iulie și V1.96/V2.04 au comenzi diferite. Alarmele active și RTC rămân separate.
+- Pe harta veche/neidentificată `E215=1` nu identifică transportul BMS. Un index AC-in cumulativ deja salvat se **suspendă fără reset** dacă ediția nu confirmă unitatea `F046`; sursa zilnică poate funcționa fără ea. Păstrează backup-ul datelor. Slug, ID-uri HA existente și politicile de acces rămân aceleași.
+
 ## [3.6.3] — 2026-11-29
 
 - **Meniul 39 și istoricul P10:** o citire USB confirmă octetul anului, nu data reală a evenimentului. Implicit (`rtc_year_mode: unconfirmed`), panoul și CSV arată zi/lună, oră și YY brut. În MQTT se păstrează codurile, ordinea RTC și cuvintele brute; nu se publică o dată calendaristică pentru ultima eroare până la alegerea bazei. Nu se modifică istoricul din invertor sau din HA.
