@@ -65,7 +65,7 @@ class PanelHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.from_supervisor():
             return
-        if self.path not in ("/api/command", "/api/edit", "/api/import-preview", "/api/import-row"):
+        if self.path not in ("/api/command", "/api/edit", "/api/import-preview", "/api/import-row", "/api/history-read"):
             return self.respond(404, {"message": "Adresă inexistentă."})
         # Only same-origin JS (no CORS), not a form POST or a link/button GET.
         if self.headers.get("X-SRNE-Panel") != "1" or self.headers.get_content_type() != "application/json":
@@ -79,6 +79,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not isinstance(obj, dict):
                 raise ValueError("Mesaj nevalid.")
             bridge, lease = self.server.bridge, self.headers.get("X-SRNE-Edit")
+            if self.path == "/api/history-read":
+                bridge.request_history_read()
+                return self.respond(202, {"message": "Recitire P10 în așteptare (fără scriere)."})
             if self.path == "/api/edit":
                 if type(obj.get("write")) is not bool:
                     raise ValueError("Alege R sau R/W.")

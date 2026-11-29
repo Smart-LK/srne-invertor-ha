@@ -17,6 +17,7 @@
     "battery_timers": [57359, 16],
     "inverter_output": [57856, 10],
     "inverter_charging": [57866, 10],
-    "inverter_bms": [57876, 8]
+    "bms_interface": [57876, 2],
+    "bms_protocol": [57883, 1]
   }
 }

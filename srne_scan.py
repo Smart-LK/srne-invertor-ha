@@ -441,8 +441,9 @@ def scan_inverter_settings(ser, addr):
     p("=" * 65)
 
     # The old generic P07 labels conflict with this firmware (e.g. E20F is
-    # the charging source, not a voltage). Read only the profile blocks.
-    for start, count in ((0xE200, 10), (0xE20A, 10), (0xE214, 8)):
+    # the charging source, not a voltage). Keep the optional raw dump
+    # (E216..E21A, standalone scan only) independent of the two LCD reads.
+    for start, count in ((0xE200, 10), (0xE20A, 10), (0xE214, 2), (0xE21B, 1), (0xE216, 5)):
         regs, status = read_regs(ser, addr, start, count)
         if status != "ok":
             p(f"  [0x{start:04X}] {status}")

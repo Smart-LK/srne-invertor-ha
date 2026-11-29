@@ -28,6 +28,13 @@ class Setting:
     def name(self):
         return lcd_name(self.number, self.title)
 
+    unit = ""
+
+    def physical(self, raw):
+        return self.options.get(raw)
+
+    display = physical
+
     def decode_command(self, payload: str) -> int:
         # Keep the pre-3.5.0 MQTT payload accepted; LCD token and wire word are unchanged.
         if self.command == "output_priority" and payload == "Solar, apoi baterie, apoi rețea (SBU)":
@@ -80,6 +87,14 @@ class CurrentLimit:
     def name(self):
         return lcd_name(self.number, self.title)
 
+    unit = "A"
+
+    def physical(self, raw):
+        return raw / 10 if raw is not None and 0 <= raw <= 2000 else None
+
+    def display(self, raw):
+        return f"{raw / 10:g} A"
+
     def decode_command(self, payload, cfg, *, manual=False):
         try:
             value = Decimal(payload.replace(",", "."))
@@ -104,7 +119,8 @@ CURRENT_LIMITS = (
                  "line_chg_limit_a", "write_limit_ac_a"),
 )
 LIMIT_BY_COMMAND = {s.command: s for s in CURRENT_LIMITS}
-PANEL_COMMANDS = set(BY_COMMAND) | set(LIMIT_BY_COMMAND) | set(LCD_BY_COMMAND) | {"clear_faults", "sync_clock"}
+SETTINGS_BY_COMMAND = BY_COMMAND | LIMIT_BY_COMMAND | LCD_BY_COMMAND
+PANEL_COMMANDS = set(SETTINGS_BY_COMMAND) | {"clear_faults", "sync_clock"}
 
 RTC_TITLE = "Ceasul invertorului"
 GROUPS = {

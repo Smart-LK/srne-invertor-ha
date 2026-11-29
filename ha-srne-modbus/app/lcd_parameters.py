@@ -1,4 +1,4 @@
-"""Individual Ingress edits for the documented HF 24 V LCD (not a raw register API).
+"""Typed setting edits for the documented HF 24 V LCD (not a raw register API).
 
 P05 pack voltages are in tenths of a volt on a 12 V base: on THIS 24 V
 profile 1 word = 0.2 V. See PANEL.md for the register map and scope.
@@ -51,7 +51,7 @@ class LCDParameter:
         return None
 
     def observed_word(self, value):
-        """Recover a numeric FC03 word for CSV compare-and-set (not a new target)."""
+        """Recover a numeric FC03 word for compare-and-set (not a new target)."""
         if not isinstance(value, (float, int)) or isinstance(value, bool):
             raise ValueError("Valoare necitită")
         raw = Decimal(str(value)) * self.ticks
@@ -64,13 +64,18 @@ class LCDParameter:
             for raw, label in self.options.items():
                 if payload == label:
                     return raw
-        elif isinstance(payload, str) and re.fullmatch(r"\d{1,3}(?:[.,]\d{1,2})?", payload, re.ASCII):
+        elif isinstance(payload, str) and re.fullmatch(r"\d{1,3}(?:[.,]\d{1,12})?", payload, re.ASCII):
             value = Decimal(payload.replace(",", "."))
             low, high, step = (Decimal(str(n)) for n in (self.minimum, self.maximum, self.step))
             raw = value * self.ticks
             if low <= value <= high and (value - low) % step == 0 and raw == int(raw):
                 return int(raw)  # never round a requested threshold
         raise ValueError(f"Meniul {self.number}: valoare sau pas nepermis.")
+
+    def physical(self, raw):
+        if not self.readable(raw):
+            return None
+        return self.options[raw] if self.options else raw / self.ticks
 
     def display(self, raw):
         if self.options:
@@ -127,6 +132,6 @@ LCD_BY_COMMAND = {s.command: s for s in LCD_PARAMETERS}
 LCD_BY_NUMBER = {s.number: s for s in LCD_PARAMETERS}
 EQUALIZATION_MENUS = {"16", "17", "18", "19", "20"}
 
-# Ordinary numeric settings can be restored one row at a time. Never import
-# chemistry, communication, equalization, discharge protections or service.
-CSV_LCD_NUMBERS = {"04", "05", "09", "10", "11", "37", "38"}
+# Ordinary numeric settings suitable for guarded CSV restore or MQTT opt-in.
+# Chemistry, communication, equalization and discharge protections stay manual.
+REMOTE_NUMERIC_MENUS = frozenset({"04", "05", "09", "10", "11", "37", "38"})

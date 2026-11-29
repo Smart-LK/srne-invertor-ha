@@ -348,14 +348,23 @@ def scan_p07(ser, addr):
         p(f"  [E213] RecordFaultEn:      {r[9]}")
     else: p(f"  [E20A-E213] -> {s}")
     time.sleep(0.1)
-    r,s=read_regs(ser,addr,0xE214,8)
+    # Exact SMX-II BMS ranges; a rejected block across reserved words
+    # is not evidence that LCD 32/33 themselves are unavailable.
+    r,s=read_regs(ser,addr,0xE214,2)
     if s=="ok":
-        p(f"  [E214] BmsErrStopEn:       {r[0]}")
+        p(f"  [E214] raw:                {r[0]}")
         p(f"  [E215] BmsCommEnable:      {r[1]} (0=off,1=485,2=CAN)")
-        p(f"  [E216] DcLoadSwitch:       {r[2]} (0=off, 1=on)")
-        p(f"  [E218] DeratePower:        {r[4]} W")
-        p(f"  [E21B] Rs485BmsProtocol:   {r[7]}")
-    else: p(f"  [E214-E21B] -> {s}")
+    else: p(f"  [E214-E215] -> {s}")
+    time.sleep(0.1)
+    r,s=read_regs(ser,addr,0xE21B,1)
+    if s=="ok": p(f"  [E21B] Rs485BmsProtocol:   {r[0]}")
+    else: p(f"  [E21B] -> {s}")
+    # The standalone full-protocol scan still reports these optional words;
+    # they are not part of either BMS transaction or of the add-on polling.
+    for reg, label in ((0xE216, "DcLoadSwitch (0=off, 1=on)"), (0xE218, "DeratePower (W)")):
+        time.sleep(0.1)
+        r,s=read_regs(ser,addr,reg,1)
+        p(f"  [{reg:04X}] {label}: {r[0] if s=='ok' else s}")
     time.sleep(0.1)
     r,s=read_regs(ser,addr,0xE21C,6)
     if s=="ok":
