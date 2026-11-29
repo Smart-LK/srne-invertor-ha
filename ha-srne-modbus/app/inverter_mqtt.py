@@ -13,9 +13,10 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from queue import Empty, Full, Queue
-from threading import Event, Lock
+from threading import Event, Lock, Timer
 
 # On Linux, tcflush (pyserial.reset_input_buffer) can raise termios.error,
 # not OSError, when a USB cable is pulled between two reads.
@@ -27,10 +28,11 @@ except ImportError:
 import paho.mqtt.client as mqtt
 import serial
 
+from backup_supply import BackupSupply
 from battery_source import LABELS, provenance
 from energy import BatteryEnergy
 from grid_meter import GridImportMeter, counter32
-from panel_session import PanelSession
+from panel_session import EDIT_SECONDS, PanelSession
 from panel import (BY_COMMAND, CURRENT_LIMITS, LIMIT_BY_COMMAND, MODEL, ON_OFF, PANEL_COMMANDS, SETTINGS,
                    active_faults, catalog, fault_text, supported_profile)
 from panel_web import start_ingress
@@ -40,7 +42,9 @@ from panel_web import start_ingress
 DEFAULTS = {
     "serial_port":         None,
     "baud_rate":           9600,
-    "read_only":           True,
+    "read_only":           True,  # MQTT commands disabled by default; admin web unlock is local
+    "write_lock":          False,  # optional absolute FC03-only policy, including Ingress
+    "energy_voltage_mode": "interval",
     "allow_service_commands": False,
     "write_limit_total_a": 0,
     "write_limit_ac_a":    0,
@@ -64,6 +68,8 @@ def load_config(options_path="/data/options.json") -> dict:
         raise ValueError("Alege serial_port pentru USB-B al invertorului în Configurare.")
     if not isinstance(cfg["read_only"], bool):
         raise ValueError("read_only trebuie să fie true sau false")
+    if not isinstance(cfg["write_lock"], bool) or cfg["energy_voltage_mode"] not in ("interval", "fixed"):
+        raise ValueError("write_lock sau energy_voltage_mode invalid")
     if not isinstance(cfg["allow_service_commands"], bool):
         raise ValueError("allow_service_commands trebuie să fie true sau false")
     for key in ("write_limit_total_a", "write_limit_ac_a", "write_limit_pv_a"):
@@ -153,10 +159,11 @@ def _recv_slave_frame(ser, slave_addr: int, expected_regs: int, timeout=3.0):
 # --- Modbus RTU ---------------------------------------------------------------
 
 class ModbusRTU:
-    def __init__(self, port, baudrate=9600, device_addr=1, *, read_only=True):
+    def __init__(self, port, baudrate=9600, device_addr=1, *, read_only=True, write_guard=None):
         self.port = port
         self.device_addr = device_addr
         self.read_only = read_only
+        self.write_guard = write_guard
         self.last_write_error = ""
         self._baudrate = baudrate
         self._ser = None
@@ -176,12 +183,20 @@ class ModbusRTU:
                 self._ser.close()
                 self._ser = None
 
+    def _write_allowed(self):
+        return not self.read_only and (self.write_guard is None or self.write_guard())
+
     def _send(self, frame):
         if self._ser is None:
             raise serial.PortNotOpenError()
         time.sleep(0.06)
         self._ser.reset_input_buffer()
+        # Check again at transmission, after the inter-frame wait. The serial
+        # owner installs a guard for ONE request, never a permanent web unlock.
+        if frame[1] != 3 and not self._write_allowed():
+            return False
         self._ser.write(frame)
+        return True
 
     def read_registers(self, reg: int, cnt: int) -> list | None:
         if not 1 <= cnt <= 32:
@@ -197,13 +212,15 @@ class ModbusRTU:
 
     def _write(self, frame: bytes, expected_ack: bytes) -> bool:
         self.last_write_error = ""
-        if self.read_only:
+        if not self._write_allowed():
             self.last_write_error = "scriere blocată în modul doar citire"
             return False
         # A write can take longer than one pyserial read timeout. Collect a
         # fragmented ACK, but never resend a write (especially clear/power).
         with self._lock:
-            self._send(frame)
+            if self._send(frame) is False:
+                self.last_write_error = "R/W revocat înainte de transmitere"
+                return False
             deadline = time.monotonic() + 2
             ack = bytearray()
             while len(ack) < 8 and time.monotonic() < deadline:
@@ -300,8 +317,8 @@ def parse_p02_ac_v196(regs: list) -> dict:
     return {
         "machine_state":        MACHINE_STATE_V196.get(ms, f"?({ms})"),
         "machine_state_code":   ms,
-        "grid_voltage":         round(r(0x0213)*0.1, 1),
-        "grid_frequency":       round(r(0x0215)*0.01, 2),
+        "grid_voltage":         round(regs[3] / 10, 1) if len(regs) > 3 and not _is_unset(regs[3]) else None,
+        "grid_frequency":       round(regs[5] / 100, 2) if len(regs) > 5 and not _is_unset(regs[5]) else None,
         "ac_output_voltage":    round(r(0x0216)*0.1, 1),
         "ac_output_current":    round(r(0x0219)*0.1, 1),
         "ac_output_frequency":  round(r(0x0218)*0.01, 2),
@@ -508,9 +525,12 @@ def read_fast(mb: ModbusRTU, retry_dc=False) -> dict | None:
     if r is None and retry_dc:
         r=mb.read_registers(*BLOCKS["dc"])  # one FC03 retry on an established link; never retry a write
     if r is None: return None
+    result["_vbat_at"] = time.time()  # capture Vbat at the DC read, not after slower optional blocks
     result.update(parse_p01_dc(r)); time.sleep(0.12)
     r=mb.read_registers(*BLOCKS["ac"])
-    if r: result.update(parse_p02_ac_v196(r)); time.sleep(0.12)
+    if r:
+        result["_ac_at"] = time.monotonic()
+        result.update(parse_p02_ac_v196(r)); time.sleep(0.12)
     r=mb.read_registers(*BLOCKS["rtc_temperatures"])
     if r:
         result.update(parse_p02_old_temps(r))
@@ -565,7 +585,7 @@ SENSORS = [
     ("battery_charge_total_ah","Ah",None,"Incarcare Bat Total","mdi:battery-plus",None,0,"total_increasing"),
     ("battery_discharge_total_ah","Ah",None,"Descarcare Bat Total","mdi:battery-minus",None,0,"total_increasing"),
     # kWh total (HA Energy Dashboard - device_class=energy, state_class=total_increasing)
-    # Estimare: Ah * Vref / 1000 (Vref fixă de la prima pereche validă float/OD).
+    # Legacy baseline at Vref, then incremental Wh only. See energy.py.
     ("battery_charge_total_kwh","kWh","energy","Energie încărcată în baterie (estimată)","mdi:battery-plus",None,2,"total_increasing"),
     ("battery_discharge_total_kwh","kWh","energy","Energie descărcată din baterie (estimată)","mdi:battery-minus",None,2,"total_increasing"),
     # PV
@@ -617,6 +637,8 @@ SENSORS = [
     ("battery_v_ref_v","V","voltage","Tensiune de referință pentru energie (estimată)","mdi:calculator","diagnostic",1,""),
     ("bms_loop_status",None,None,"Buclă BMS","mdi:connection",None,None,""),
     ("neighbor_import_total_kwh","kWh","energy","Import AC-in de la vecin (estimat)","mdi:transmission-tower-import",None,3,"total_increasing"),
+    ("backup_status",None,None,"Stare rețea de rezervă AC-in","mdi:transmission-tower",None,None,""),
+    ("backup_outage_s","s","duration","Durată fără rețea de rezervă","mdi:timer-alert-outline",None,0,""),
     ("neighbor_meter_status",None,None,"Stare contor virtual AC-in","mdi:counter","diagnostic",None,""),
     ("grid_load_today_kwh","kWh","energy","Consumatori din rețea astăzi","mdi:home-import-outline","diagnostic",1,""),
     ("grid_charge_today_ah","Ah",None,"Încărcare din rețea astăzi","mdi:battery-arrow-up","diagnostic",0,""),
@@ -640,6 +662,7 @@ SENSORS = [
 # Friendly names can evolve; keep predictable defaults on new installs too.
 # HA keeps registry IDs for existing unique_ids, including user customisations.
 SENSOR_IDS = {
+    "backup_status": "stare_retea_backup", "backup_outage_s": "durata_fara_backup",
     "battery_voltage": "tensiune_baterie", "bms_loop_status": "bucla_bms",
     "neighbor_import_total_kwh": "import_vecin_estimat", "neighbor_meter_status": "stare_contor_ac_in",
     "battery_soc": "soc_baterie", "battery_charge_total_kwh": "incarcare_bat_total_kwh",
@@ -666,6 +689,10 @@ def _make_device(pi: dict) -> dict:
     return device
 
 
+def freshness_limit(cfg):
+    return cfg["poll_interval"] + 20  # allow for the other short RTU reads in a poll
+
+
 def publish_discovery(client, cfg: dict, pi: dict, bms_link="unknown", *, battery_only=False):
     prefix = cfg["ha_discovery_prefix"]
     base = cfg["mqtt_topic_prefix"]
@@ -674,7 +701,7 @@ def publish_discovery(client, cfg: dict, pi: dict, bms_link="unknown", *, batter
     # Preserve existing control entity IDs and automations without enabling
     # presses (or deleting retained discovery configs) during a read-only test.
     controls = dict(common)
-    if cfg["read_only"] or not supported_profile(pi):
+    if cfg["read_only"] or cfg["write_lock"] or not supported_profile(pi):
         controls["availability_template"] = "offline"
 
     for key,unit,dc,name,icon,ent_cat,precision,sc_override in SENSORS:
@@ -689,16 +716,26 @@ def publish_discovery(client, cfg: dict, pi: dict, bms_link="unknown", *, batter
         if key in ("battery_soc", "battery_voltage"):
             p["json_attributes_topic"] = state
             p["json_attributes_template"] = "{{ {'bucla_bms': value_json.get('bms_loop_status'), 'interfata': value_json.get('bms_interface_code')} | tojson }}"
+        if key in ("battery_charge_total_kwh", "battery_discharge_total_kwh"):
+            source = key.removesuffix("_total_kwh")
+            p["json_attributes_topic"] = state
+            p["json_attributes_template"] = ("{{ {'conversie': value_json.get('%s_conversion'), "
+                                             "'tensiune_folosita_v': value_json.get('%s_conversion_v')} | tojson }}" % (source, source))
         if key == "neighbor_import_total_kwh":
             p["json_attributes_topic"] = state
             p["json_attributes_template"] = ("{{ {'de_la': value_json.get('neighbor_meter_since'), 'sursa': value_json.get('neighbor_meter_status'), "
                                              "'consumatori_kwh': value_json.get('neighbor_load_kwh'), 'incarcare_ah': value_json.get('neighbor_charge_ah'), "
-                                             "'vref_v': value_json.get('neighbor_meter_vref_v')} | tojson }}")
+                                             "'incarcare_kwh': value_json.get('neighbor_charge_kwh'), 'vref_v': value_json.get('neighbor_meter_vref_v'), 'conversie': value_json.get('neighbor_conversion'), "
+                                             "'tensiune_folosita_v': value_json.get('neighbor_conversion_v')} | tojson }}")
         if key in ("panel_access", "fault_count"):
             # Attach only the small menu/history object, never the whole state.
             attr, field = ("parametri", "panel") if key == "panel_access" else ("inregistrari", "fault_history")
             p["json_attributes_topic"] = state
             p["json_attributes_template"] = "{{ {'%s': value_json.get('%s')} | tojson }}" % (attr, field)
+        if key in ("backup_status", "backup_outage_s"):
+            p["expire_after"] = freshness_limit(cfg)
+        if key == "panel_access":
+            p.update(state_topic=f"{base}/write_mode", value_template="{{ 'R/W temporar' if value == 'ON' else 'Doar citire' }}")
         if unit: p["unit_of_measurement"]=unit
         if dc: p["device_class"]=dc
         if ent_cat: p["entity_category"]=ent_cat
@@ -720,11 +757,23 @@ def publish_discovery(client, cfg: dict, pi: dict, bms_link="unknown", *, batter
         "value_template":"{{ {true: 'ON', false: 'OFF'}.get(value_json.get('fault_active'), none) }}",
         "device_class":"problem","entity_category":"diagnostic"}),retain=True)
 
+    client.publish(f"{prefix}/binary_sensor/srne_backup_missing/config", json.dumps({
+        **common, "name": "Lipsă rețea de rezervă AC-in", "unique_id": "srne_backup_missing",
+        "default_entity_id": "binary_sensor.srne_invertor_lipsa_backup", "device_class": "problem", "state_topic": state,
+        "value_template": "{{ {true:'ON', false:'OFF'}.get(value_json.get('backup_missing'), none) }}",
+        "expire_after": freshness_limit(cfg),
+        "json_attributes_topic": state, "json_attributes_template": "{{ {'stare': value_json.get('backup_status'), 'de_la': value_json.get('backup_outage_since')} | tojson }}"}), retain=True)
+    client.publish(f"{prefix}/switch/srne_write_mode/config", json.dumps({
+        **controls, "name": "Mod R/W temporar", "unique_id": "srne_write_mode",
+        "default_entity_id": "switch.srne_invertor_mod_rw", "entity_category": "config", "icon": "mdi:lock-clock",
+        "state_topic": f"{base}/write_mode", "command_topic": f"{cmd}/write_mode", "optimistic": False, "retain": False}), retain=True)
+
     # Each menu entity uses real FC03 state, never an optimistic local echo.
     def menu_availability(condition):
         return {"availability_mode": "all", "availability": [
             {"topic": common["availability_topic"]},
-            {"topic": state, "value_template": "{{ 'online' if value_json.get('panel_writable') and "
+            {"topic": f"{base}/write_mode", "payload_available": "ON", "payload_not_available": "OFF"},
+            {"topic": state, "value_template": "{{ 'online' if value_json.get('mqtt_controls_allowed') and "
              + condition + " else 'offline' }}"}]}
 
     def menu_config(component, setting, name, template, available, **extra):
@@ -770,12 +819,14 @@ def publish_discovery(client, cfg: dict, pi: dict, bms_link="unknown", *, batter
     for key,name in [("clear_faults","Șterge istoricul erorilor"),("clear_stats","Sterge Statistici"),
                      ("power_off","Oprire Invertor"),("power_on","Pornire Invertor"),("equalize","Egalizare"),
                      ("sync_clock", "Sincronizează ceasul invertorului_39")]:
-        button = {**controls, "name":name,"unique_id":f"srne_btn_{key}","command_topic":f"{cmd}/{key}",
+        if key in SERVICE_COMMANDS and not cfg["allow_service_commands"]:
+            access = {**common, "availability_template": "offline"}
+        else:
+            access = {"device": common["device"], **menu_availability("true")}
+        button = {**access, "name":name,"unique_id":f"srne_btn_{key}","command_topic":f"{cmd}/{key}",
                   "payload_press":"1","entity_category":"config","icon":"mdi:gesture-tap"}
         if key == "clear_faults":
             button["default_entity_id"] = "button.srne_invertor_sterge_faulturi"
-        if key in SERVICE_COMMANDS and not cfg["allow_service_commands"]:
-            button["availability_template"] = "offline"
         client.publish(f"{prefix}/button/srne_{key}/config",json.dumps(button),retain=True)
 
     logging.info("HA auto-discovery publicat.")
@@ -808,7 +859,7 @@ class Request:
     value: int
     generation: int
     deadline: float
-    lease: str | None = None  # MQTT requests are independent of the Ingress permission
+    lease: str | None = None  # generation of the temporary R/W window (also for MQTT)
     expected: int | None = None  # precondition on an imported setting
 
 
@@ -887,9 +938,11 @@ class MqttBridge:
     def __init__(self, cfg):
         self.cfg = cfg
         self.sample = (0, {})
+        self.sample_device = None
         self.last_result = None
         self.menu = catalog(cfg)
         self.panel = PanelSession()
+        self.expiry_timer = None
         self.discovered_bms_link = None
         self.base = cfg["mqtt_topic_prefix"]
         self.availability = f"{self.base}/availability"
@@ -916,12 +969,17 @@ class MqttBridge:
                         self.cfg["mqtt_host"], self.cfg["mqtt_port"])
 
     def disarm(self):
-        self.ready_for_commands.clear()
-        self.generation += 1
-        self.panel.revoke()
+        with self.panel.lock:
+            self.ready_for_commands.clear()
+            self.generation += 1
+            self.panel.revoke()
+            self.publish_mode()
+            self.cancel_pending()
+
+    def cancel_pending(self):
         try:
             cancelled = self.pending.get_nowait()
-            self.report(f"{cancelled.key}: comandă anulată la schimbarea conexiunii; nu am scris.")
+            self.report(f"{cancelled.key}: comandă anulată; nu am scris.")
         except Empty:
             pass
 
@@ -933,7 +991,7 @@ class MqttBridge:
         logging.info("MQTT OK: %s:%s", self.cfg["mqtt_host"], self.cfg["mqtt_port"])
         client.publish(self.availability, "offline", qos=1, retain=True)
         self.discovery_pending.set()
-        if not self.cfg["read_only"]:
+        if not self.cfg["read_only"] and not self.cfg["write_lock"]:
             client.subscribe(f"{self.base}/cmd/+")
 
     def on_disconnect(self, client, userdata, disconnect_flags, reason_code, properties):
@@ -947,52 +1005,98 @@ class MqttBridge:
             self.client.publish(f"{self.base}/command_result", self.last_result, retain=False)
 
     def on_message(self, client, userdata, msg):
-        if self.cfg["read_only"] or msg.retain or not self.ready_for_commands.is_set():
-            logging.warning("Comandă ignorată (read_only, mesaj retained sau profil neconfirmat)")
+        if self.cfg["read_only"] or self.cfg["write_lock"] or msg.retain:
+            logging.warning("Comandă MQTT ignorată (permisiuni sau mesaj retained)")
             return
         try:
             if len(msg.payload) > 160:
                 raise ValueError("Mesaj de comandă prea lung")
             key = msg.topic.removeprefix(f"{self.base}/cmd/")
-            self.submit(key, msg.payload.decode("utf-8").strip())
+            payload = msg.payload.decode("utf-8").strip()
+            if key == "write_mode":
+                if payload not in ("ON", "OFF"):
+                    raise ValueError("Mod R/W: folosește ON sau OFF, fără retain.")
+                self.set_access(payload == "ON", mqtt_request=True)
+            else:
+                self.submit(key, payload)
         except (ValueError, RuntimeError) as exc:
             self.report(str(exc))
 
     def fresh_sample(self):
         at, data = self.sample
-        return data if time.monotonic() - at < self.cfg["poll_interval"] + 20 else {}
+        return data if time.monotonic() - at < freshness_limit(self.cfg) else {}
 
-    def writable(self):
-        return (not self.cfg["read_only"] and self.ready_for_commands.is_set() and self.client.is_connected()
-                and bool(self.fresh_sample().get("panel_writable")))
+    def can_arm(self):
+        return (not self.cfg["write_lock"] and self.ready_for_commands.is_set() and self.client.is_connected()
+                and bool(self.fresh_sample().get("profile_eligible")))
+
+    def publish_mode(self):
+        # Caller holds panel.lock. Retain STATE only; LWT marks the switch unavailable.
+        active = self.panel.active_lease()
+        if not active and self.expiry_timer:
+            self.expiry_timer.cancel()
+            self.expiry_timer = None
+        if self.client.is_connected():
+            self.client.publish(f"{self.base}/write_mode", "ON" if active else "OFF", qos=1, retain=True)
+
+    def expire(self, token):
+        with self.panel.lock:
+            if self.panel.lease == token and not self.panel.seconds(token):
+                self.panel.set_mode(False, self.can_arm)
+                self.cancel_pending()
+                self.publish_mode()
+
+    def set_access(self, write, *, mqtt_request=False):
+        with self.panel.lock:
+            if mqtt_request and (self.cfg["read_only"] or self.cfg["write_lock"]):
+                raise RuntimeError("Activarea prin MQTT este blocată.")
+            if write and mqtt_request and self.can_arm() and self.panel.active_lease():
+                self.publish_mode()  # ON is idempotent; don't keep a session alive via repeated ON
+                return None
+            reply = self.panel.set_mode(write, self.can_arm)
+            self.cancel_pending()
+            if self.expiry_timer:
+                self.expiry_timer.cancel()
+            if write:
+                self.expiry_timer = Timer(EDIT_SECONDS, self.expire, (reply["token"],))
+                self.expiry_timer.daemon = True
+                self.expiry_timer.start()
+            self.publish_mode()
+            logging.info("Acces panou: %s prin %s", "R/W temporar" if write else "R", "MQTT" if mqtt_request else "Ingress")
+            return reply if not mqtt_request else None  # never publish a web credential
 
     def snapshot(self, lease=None):
-        allowed = self.writable()
+        allowed = self.can_arm()
         seconds = self.panel.seconds(lease) if allowed else 0
-        return {"data": self.fresh_sample(), "menu": self.menu, "writable": bool(seconds),
-                "can_unlock": allowed, "edit_seconds": seconds, "read_only": self.cfg["read_only"],
+        return {"data": self.fresh_sample(), "menu": self.menu, "writable": bool(seconds), "can_unlock": allowed,
+                "mode_on": bool(allowed and self.panel.active_lease()), "edit_seconds": seconds,
+                "write_lock": self.cfg["write_lock"], "read_only": self.cfg["read_only"],
+                "energy_voltage_mode": self.cfg["energy_voltage_mode"],
                 "mqtt": self.client.is_connected(), "result": self.last_result}
 
     def submit_panel(self, key, payload, lease, expected=None):
         if key not in PANEL_COMMANDS:
             raise ValueError("Comandă de panou nepermisă.")
-        if not self.panel.seconds(lease):
-            raise RuntimeError("Panoul este în modul R. Activează R/W înainte de a aplica.")
-        self.submit(key, payload, lease=lease, expected=expected)
+        self.enqueue(key, payload, lease, expected)
 
-    def submit(self, key, payload, *, lease=None, expected=None):
-        generation = self.generation
-        if not self.writable():
-            raise RuntimeError("Scrieri blocate: verifică modul de acces, profilul, USB și MQTT.")
-        value = command_value(key, payload, self.cfg)
-        try:
-            self.pending.put_nowait(Request(key, value, generation, time.monotonic() + 15, lease, expected))
-        except Full:
-            raise RuntimeError("Altă comandă așteaptă deja.") from None
+    def submit(self, key, payload):
+        if self.cfg["read_only"]:
+            raise RuntimeError("Comenzile MQTT sunt blocate.")
+        self.enqueue(key, payload, self.panel.active_lease())
+
+    def enqueue(self, key, payload, lease, expected=None):
+        with self.panel.lock:
+            if not self.can_arm() or not self.panel.seconds(lease):
+                raise RuntimeError("Scrieri blocate: verifică R/W, profilul, USB și MQTT.")
+            value = command_value(key, payload, self.cfg)
+            try:
+                self.pending.put_nowait(Request(key, value, self.generation, time.monotonic() + 15, lease, expected))
+            except Full:
+                raise RuntimeError("Altă comandă așteaptă deja.") from None
 
     def permits(self, request):
-        return (self.writable() and self.generation == request.generation and time.monotonic() < request.deadline
-                and (request.lease is None or bool(self.panel.seconds(request.lease))))
+        return (self.can_arm() and self.generation == request.generation and time.monotonic() < request.deadline
+                and bool(self.panel.seconds(request.lease)))
 
     def wait_command(self, timeout):
         try:
@@ -1001,9 +1105,16 @@ class MqttBridge:
             return None
 
     def publish(self, data, product_info):
-        data["panel_writable"] = not self.cfg["read_only"] and supported_profile(product_info)
-        data["panel_access"] = ("Doar citire" if self.cfg["read_only"] else "Scrieri permise" if data["panel_writable"]
-                                else "Doar citire: profil model/firmware neconfirmat")
+        identity = PanelSession.device(product_info, self.generation)[1:]
+        previous = self.sample[1]
+        if previous and (self.sample_device != identity or not self.fresh_sample()):
+            self.disarm()
+        data["profile_eligible"] = supported_profile(product_info)
+        data["mqtt_controls_allowed"] = data["profile_eligible"] and not self.cfg["read_only"] and not self.cfg["write_lock"]
+        active = self.panel.active_lease() is not None
+        data["panel_writable"] = active  # poll-time snapshot; write_mode is the live state
+        data["panel_access"] = "R/W temporar" if active else "Doar citire"
+        self.sample_device = identity
         self.sample = (time.monotonic(), dict(data))
         if not self.client.is_connected():
             logging.warning("Citire Modbus OK, dar MQTT neconectat")
@@ -1013,15 +1124,17 @@ class MqttBridge:
             if self.discovery_pending.is_set():
                 self.discovery_pending.clear()
                 publish_discovery(self.client, self.cfg, product_info, link)
+                with self.panel.lock:
+                    self.publish_mode()
             elif link != self.discovered_bms_link:
                 publish_discovery(self.client, self.cfg, product_info, link, battery_only=True)
             self.discovered_bms_link = link
-        self.client.publish(f"{self.base}/state", json.dumps(data), retain=False)
-        self.client.publish(self.availability, "online", qos=1, retain=True)
-        if data["panel_writable"]:
+        if data["profile_eligible"] and not self.cfg["write_lock"]:
             self.ready_for_commands.set()
         else:
             self.ready_for_commands.clear()
+        self.client.publish(f"{self.base}/state", json.dumps(data), retain=False)
+        self.client.publish(self.availability, "online", qos=1, retain=True)
 
     def offline(self):
         self.sample = (0, {})
@@ -1041,6 +1154,7 @@ def poll_session(mb, bridge, cfg):
     slow_data = {}
     battery_energy = BatteryEnergy()
     grid_meter = GridImportMeter()
+    backup = BackupSupply()
     fault_records = None
     next_slow = next_fault = 0
     previous_codes = previous_bms_status = None
@@ -1070,9 +1184,12 @@ def poll_session(mb, bridge, cfg):
         if data["bms_loop_status"] != previous_bms_status:
             previous_bms_status = data["bms_loop_status"]
             logging.info("Baterie: %s", previous_bms_status)
-        battery_energy.apply(data)
+        max_gap = freshness_limit(cfg)
+        conversion = {"mode": cfg["energy_voltage_mode"], "max_gap": max_gap, "now": data.pop("_vbat_at", None)}
+        battery_energy.apply(data, **conversion)
         if supported_profile(product_info):
-            grid_meter.apply(data, lambda: mb.read_registers(*BLOCKS["grid_import_totals"]))
+            grid_meter.apply(data, lambda: mb.read_registers(*BLOCKS["grid_import_totals"]), **conversion)
+        backup.apply(data, max_gap, sampled_at=data.pop("_ac_at", None))
         data.update(history_state(fault_records))
         bridge.publish(data, product_info)
 
@@ -1093,24 +1210,31 @@ def poll_session(mb, bridge, cfg):
 
         request = bridge.wait_command(max(0, start + cfg["poll_interval"] - time.monotonic()))
         if request is not None:
+            mb.write_guard = partial(bridge.permits, request)
             try:
                 fault_records = perform_command(mb, bridge, request, fault_records)
             except (OSError, TTYError):
                 bridge.report("Legătură serială pierdută. Comanda nu este confirmată și nu se retrimite.")
                 raise
+            finally:
+                mb.write_guard = deny_write
             if request.key == "clear_faults" and fault_records is None:
                 next_fault = 0
             # Poll immediately: selectors, counters and active faults reflect
             # new reads, never the desired payload or a stale slow-poll cache.
 
 
+def deny_write():
+    return False
+
+
 def main():
     cfg = load_config()
     logging.basicConfig(level=cfg["log_level"], stream=sys.stdout,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    logging.info("SRNE Invertor Modbus v3.3.0 | port=%s baud=%s 8N1 slave=%s read_only=%s | state=%s/state",
-                 cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], cfg["read_only"], cfg["mqtt_topic_prefix"])
-    mb = ModbusRTU(cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], read_only=cfg["read_only"])
+    logging.info("SRNE Invertor Modbus v3.4.0 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
+                 cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], cfg["read_only"], cfg["write_lock"], cfg["mqtt_topic_prefix"])
+    mb = ModbusRTU(cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], read_only=cfg["write_lock"], write_guard=deny_write)
     bridge = MqttBridge(cfg)
     panel_server = start_ingress(bridge)
     try:

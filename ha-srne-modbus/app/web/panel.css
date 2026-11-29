@@ -304,3 +304,32 @@ footer {
 #transfer .section-head + .section-head {
   border-top: 1px solid var(--line);
 }
+
+.backup {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 15px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--muted);
+  background: var(--sheet);
+  border-radius: 8px;
+}
+.backup[data-state="present"] {
+  border-left-color: var(--accent);
+}
+.backup[data-state="absent"] {
+  border-left-color: var(--hot);
+}
+.backup[data-state="absent"] strong {
+  color: var(--hot);
+}
+.backup small {
+  display: block;
+}
+#lock-mode {
+  margin-top: 6px;
+}

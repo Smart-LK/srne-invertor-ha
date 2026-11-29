@@ -169,6 +169,9 @@ class BridgeTests(unittest.TestCase):
         self.client.on_message(self.client, None, msg)
         self.assertIsNone(self.bridge.wait_command(0))
         self.bridge.publish({}, PROFILE)
+        self.client.on_message(self.client, None, msg)
+        self.assertIsNone(self.bridge.wait_command(0))  # remote opt-in alone does not arm R/W
+        self.bridge.set_access(True, mqtt_request=True)
         msg.retain = True
         self.client.on_message(self.client, None, msg)
         self.assertIsNone(self.bridge.wait_command(0))
@@ -196,7 +199,7 @@ class BridgeTests(unittest.TestCase):
         self.mb.connect.side_effect = [None, KeyboardInterrupt]
         with self.assertRaises(KeyboardInterrupt):
             srne.main()
-        make_serial.assert_called_once_with("unused", 9600, 1, read_only=True)
+        make_serial.assert_called_once_with("unused", 9600, 1, read_only=False, write_guard=srne.deny_write)
         self.assertEqual(self.mb.connect.call_count, 2)
         bridge.offline.assert_called_once()
         bridge.stop.assert_called_once()

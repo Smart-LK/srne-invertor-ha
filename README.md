@@ -12,13 +12,14 @@ HAOS pe Dell Wyse (master) ── USB-A ↔ USB-B ── invertor (slave Modbus)
 
 > ⚠️ **Portul RS485 WiFi / SmartESS al invertorului rămâne GOL.** Nu pune un al doilea master pe magistrala de monitorizare. Lasă legătura funcțională invertor ↔ JBD pe **SRNE**; Pylontech nu funcționează în configurația testată. Add-on-ul nu schimbă protocolul BMS.
 
-## Panou invertor · 3.3.0
+## Panou invertor · 3.4.0
 
 **Deschide interfața web** pe pagina add-on-ului. Meniurile sunt grupate în **AC**, **Panouri**, **Baterie** și **Protecții**; ai separat **Erori**, **Energie** și **Setări CSV**. Nu trebuie să creezi un dashboard. De exemplu, `Prioritate alimentare consumatori_01` arată **Prioritate rețea (UTI)** dacă aceasta este valoarea citită. `Numai panouri (OSO)` este o alegere pentru **încărcarea bateriei** la `_06`, nu pentru `_01`.
 
 - **Baterie:** vezi bucla BMS, sursa SOC și sursa tensiunii. În buclă închisă ambele vin de la BMS prin invertor; fără buclă, SOC este estimat de invertor. Conversia Ah → kWh rămâne o estimare separată.
-- **Import de la vecin:** contor virtual persistent pentru **AC-in** (consumatori din rețea + încărcare baterie din rețea), utilizabil în HA Energy. Nu include tot consumul casei; contorul fizic rămâne referința.
-- **Editare și CSV:** panoul pornește în **R**. Cu `read_only: false` în Configurare poți activa **R/W** în filă pentru 5 minute. Exportul și previzualizarea importului merg și în R; aplicarea cere confirmarea individuală și recitirea parametrului.
+- **Import de la vecin:** contor virtual persistent pentru **AC-in** (consumatori din rețea + încărcare baterie din rețea), utilizabil în HA Energy. Se adună **diferențe**, nu indexurile citite: kWh pentru consumatori, iar pentru noii Ah de încărcare se folosește media tensiunii bateriei. Contorul fizic rămâne referința.
+- **Este disponibilă rezerva?** În antet vezi tensiunea și frecvența de la intrarea AC chiar și când casa merge pe panouri/baterie. În HA ai o alarmă și durata lipsei observate. Date USB lipsă ≠ pană la vecin.
+- **Editare și CSV:** panoul pornește în **R**. Apasă **Activează R/W…** în dreapta sus pentru 5 minute, fără schimbare de configurație sau restart. Exportul și previzualizarea importului merg și în R; aplicarea cere confirmarea individuală și recitirea parametrului. MQTT rămâne doar pentru citire dacă nu autorizezi separat automatizările.
 
 [Meniuri disponibile, limite și proveniența valorilor →](ha-srne-modbus/PANEL.md)
 
@@ -32,7 +33,7 @@ HAOS pe Dell Wyse (master) ── USB-A ↔ USB-B ── invertor (slave Modbus)
 
 Sau **Setări → Aplicații (Add-ons) → Magazin → ⋮ → Depozite**: `https://github.com/Smart-LK/srne-invertor-ha`. Instalează **SRNE Invertor Modbus**. Dacă e deja instalat din acest URL, folosește **Actualizare**, nu instala a doua copie. Nu copia fișiere în `/addons`.
 
-În **Configurare** alege `serial_port` al **invertorului** din Hardware (preferabil `/dev/serial/by-id/...`, alternativ `by-path`), introdu propriile credențiale Mosquitto și păstrează `read_only: true` la prima probă. În jurnal, `FC03 OK` înseamnă răspuns de la invertor; două mesaje JSON noi pe `srne/state` confirmă și traseul până la broker.
+În **Configurare** alege `serial_port` al **invertorului** din Hardware (preferabil `/dev/serial/by-id/...`, alternativ `by-path`), introdu propriile credențiale Mosquitto și păstrează `read_only: true` la prima probă. Pentru a interzice și deblocarea manuală, folosește `write_lock: true`. În jurnal, `FC03 OK` înseamnă răspuns de la invertor; două mesaje JSON noi pe `srne/state` confirmă și traseul până la broker.
 
 - [Configurare și diagnostic pe Wyse](ha-srne-modbus/DOCS.md)
 - [Harta registrelor și senzorii pentru Energy Dashboard](ha-srne-modbus/README.md)
