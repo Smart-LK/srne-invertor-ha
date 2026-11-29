@@ -96,7 +96,12 @@ function showTab(name) {
         label.append(legend);
       } else {
         input = el("input");
-        input.type = "number";
+        if (item.step < 1) {
+          // Native number inputs discard commas in some browser locales.
+          input.type = "text";
+          input.inputMode = "decimal";
+          input.maxLength = 16;
+        } else input.type = "number";
         input.min = item.min;
         input.step = item.step;
         input.max = item.max;
@@ -148,13 +153,24 @@ function updateRow(r) {
       ? "Valoare necitită sau necunoscută"
       : "");
   input.disabled = !snapshot.writable || Boolean(reason);
-  const same = item.options ? value === input.value : value === input.valueAsNumber;
+  let target = item.options ? input.value : input.valueAsNumber;
+  if (input.inputMode === "decimal") {
+    // These HF voltages have one significant decimal place. Compare integer
+    // tenths; never round e.g. 26.81 to a writable threshold. Python checks again.
+    const match = /^(\d{1,3})(?:[.,](\d)0{0,11})?$/.exec(input.value);
+    const tenths = match ? 10 * Number(match[1]) + Number(match[2] || 0) : NaN;
+    target = tenths / 10;
+    const valid =
+      target >= item.min && target <= item.max && (tenths - 10 * item.min) % (10 * item.step) === 0;
+    input.setCustomValidity(valid ? "" : "Valoare în afara intervalului sau a pasului permis.");
+  }
+  const same = value === target;
   const unusable = item.options && input.selectedOptions[0]?.disabled;
   button.disabled = input.disabled || !input.value || !input.checkValidity() || same || unusable;
   r.note.textContent =
     reason ||
     (snapshot.writable && !item.options
-      ? `${fmt(Number(input.min))}–${fmt(Number(input.max), item.unit)} · pas ${fmt(item.step)}`
+      ? `${fmt(Number(input.min))}–${fmt(Number(input.max), item.unit)} · pas ${fmt(item.step)}${input.inputMode === "decimal" ? " · punct sau virgulă" : ""}`
       : "");
 }
 
@@ -258,13 +274,18 @@ function render() {
     : d.fault_count == null
       ? `Citire incompletă: ${d.fault_history_slots}/${d.fault_history_capacity} poziții lizibile.`
       : `Înregistrări: ${d.fault_count} · ${d.fault_history_slots} poziții verificate.`;
+  if (d.fault_clear_held)
+    $("history-summary").textContent +=
+      " Invertorul a dat ACK, dar a păstrat aceleași înregistrări. Poți reciti lista; ștergerea nu se repetă cât timp este neschimbată.";
   $("history").replaceChildren(
     ...(history?.length
       ? history.map((r) => el("li", `${r.time || "Dată nevalidă"} — ${r.desc}`))
       : [el("li", d.fault_count === 0 ? "Nicio înregistrare." : "Istoricul nu a fost citit integral.")]),
   );
   $("clear").textContent = snapshot.clearing_history ? "Verific istoricul…" : "Șterge doar istoricul…";
-  $("clear").disabled = !snapshot.writable || snapshot.clearing_history || !(d.fault_count > 0);
+  $("clear").disabled =
+    !snapshot.writable || snapshot.clearing_history || d.fault_clear_held || !(d.fault_count > 0);
+  $("history-read").disabled = !snapshot.can_read_history;
   $("import-index").textContent = fmt(d.neighbor_import_total_kwh, "kWh") + " · estimat";
   $("meter-info").textContent =
     (d.neighbor_meter_status || "În așteptarea contoarelor AC-in.") +
@@ -304,11 +325,25 @@ function render() {
     ["Vref acumulator", "battery_v_ref_v", "V"],
     ["Factor de putere la ieșire", "power_factor", ""],
   ]);
+  const receipt = snapshot.setting_result;
+  $("receipt").hidden = !receipt;
+  if (receipt)
+    $("receipt-words").textContent =
+      `${receipt.register} · cuvinte brute: înainte ${receipt.before_raw ?? "—"} / cerut ${receipt.requested_raw ?? "—"} / recitit ${receipt.readback_raw ?? "—"}.`;
   if (snapshot.result && $("result").textContent !== snapshot.result) {
     $("result").textContent = snapshot.result;
     $("notice").textContent = "";
   }
 }
+$("history-read").onclick = async () => {
+  $("history-read").disabled = true;
+  try {
+    $("notice").textContent = (await post("history-read", {})).message;
+  } catch (e) {
+    $("notice").textContent = e.message;
+  }
+  await getState();
+};
 $("clear").onclick = () =>
   send(
     "clear_faults",
@@ -431,7 +466,15 @@ async function getState() {
     snapshot = fresh;
   } catch {
     if (token !== lease) return;
-    snapshot = { ...snapshot, data: {}, writable: false, can_unlock: false, mode_on: false, mqtt: false };
+    snapshot = {
+      ...snapshot,
+      data: {},
+      writable: false,
+      can_unlock: false,
+      can_read_history: false,
+      mode_on: false,
+      mqtt: false,
+    };
   }
   render();
 }

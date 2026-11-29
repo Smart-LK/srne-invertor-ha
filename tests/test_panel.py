@@ -90,9 +90,9 @@ class PanelTests(unittest.TestCase):
                 (0, 3, True, True, "verificat prin recitire", 1), (0, 0, True, True, "neconfirmat", 1),
                 (0, None, True, True, "necunoscută", 1), (0, 3, False, True, "ACK absent", 1)]:
             with self.subTest(before=before, after=after, ack=ack, permit=permit):
-                mb = Mock(last_write_error="ACK absent"); mb.write_register.return_value = ack
+                mb = Mock(last_write_error="ACK absent", last_write_exception=None); mb.write_register.return_value = ack
                 mb.read_registers.side_effect = [None if v is None else [0] * 5 + [v] + [0] * 4 for v in (before, after)]
-                result = app.change_setting(mb, s, 3, lambda: permit)
+                result = app.change_setting(mb, s, 3, lambda: permit).message
                 self.assertIn(expected, result)
                 self.assertEqual(mb.write_register.call_count, writes)
                 if writes:
@@ -105,7 +105,7 @@ class PanelTests(unittest.TestCase):
             old, new = [0] * block[1], [0] * block[1]
             old[s.register - block[0]] = 100; new[s.register - block[0]] = 150
             mb = Mock(); mb.read_registers.side_effect = [old, new]; mb.write_register.return_value = True
-            self.assertIn("15 A", app.change_setting(mb, s, 150, lambda: True))
+            self.assertIn("15 A", app.change_setting(mb, s, 150, lambda: True).message)
             self.assertEqual(mb.read_registers.call_args_list, [call(*block)] * 2)
             mb.write_register.assert_called_once_with(s.register, 150)
 
@@ -236,6 +236,23 @@ class IngressTests(unittest.TestCase):
         self.assertTrue(self.bridge.permits(req))
         self.assertEqual(self.request("POST", "/api/edit", {"write":False}, **headers)[0], 200)
         self.assertFalse(self.bridge.permits(req))
+
+    @patch.object(panel_web, "INGRESS_PEER", "127.0.0.1")
+    def test_history_read_is_possible_in_strict_read_only_without_a_second_master(self):
+        headers = {"X-SRNE-Panel": "1", "Content-Type": "application/json"}
+        self.bridge.cfg["write_lock"] = True
+        self.assertEqual(self.request("POST", "/api/history-read", {}, **headers)[0], 409)  # no fresh data
+        self.bridge.publish({"fault_count": 16, "fault_clear_held": True}, PROFILE)
+        self.assertTrue(self.bridge.snapshot()["can_read_history"])
+        self.assertEqual(self.request("POST", "/api/history-read", {})[0], 403)
+        self.assertEqual(self.request("POST", "/api/history-read", {}, **headers)[0], 202)
+        req = self.bridge.wait_command(0)
+        self.assertEqual((req.key, req.lease), ("read_history", None))
+        self.assertFalse(self.bridge.permits(req))  # read request cannot authorize FC06/16
+        self.assertFalse(self.bridge.snapshot()["can_read_history"])
+        self.assertEqual(self.request("POST", "/api/history-read", {}, **headers)[0], 409)  # rate limited
+        self.assertNotIn("read_history", app.PANEL_COMMANDS)
+        self.assertNotIn("read_history", app.MQTT_TARGET)
 
     def test_trusted_peer_only_no_header_spoof_or_direct_write(self):
         self.assertEqual(self.request("GET", "/", **{"X-Forwarded-For": panel_web.INGRESS_PEER})[0], 403)

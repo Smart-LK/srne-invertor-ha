@@ -19,6 +19,9 @@ configuration:
   allow_service_commands:
     name: Allow service commands
     description: Additional opt-in for power, energy counter reset and lead-acid equalization. Not required to clear fault history.
+  mqtt_write_allowlist:
+    name: MQTT write permissions
+    description: Allowed LCD numbers or actions. Requires an MQTT 5 broker and a temporary R/W window. An empty list blocks all MQTT writes. Service actions also require the separate opt-in.
   write_limit_total_a:
     name: Installation write ceiling for menu 07 (A)
     description: A positive ceiling applies to every source. Zero blocks MQTT and CSV; manual LCD edits allow 0–80 A after unlocking.

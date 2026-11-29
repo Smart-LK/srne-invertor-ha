@@ -19,6 +19,9 @@ configuration:
   allow_service_commands:
     name: Permite comenzi de service
     description: Acord suplimentar pentru pornire/oprire, ștergerea statisticilor și egalizare la plumb. Nu este necesar pentru ștergerea istoricului erorilor.
+  mqtt_write_allowlist:
+    name: Permisiuni de scriere prin MQTT
+    description: Numere LCD sau acțiuni permise. Necesită broker MQTT 5 și fereastră R/W. Lista goală blochează toate scrierile prin MQTT. Service necesită și acordul separat.
   write_limit_total_a:
     name: 07_Plafon de scriere – încărcare totală (A)
     description: Plafon nenul pentru toate scrierile. La 0, MQTT și CSV sunt blocate; editarea manuală permite 0–80 A în R/W.

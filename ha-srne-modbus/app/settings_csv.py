@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
-from lcd_parameters import CSV_LCD_NUMBERS, LCD_BY_NUMBER
+from lcd_parameters import REMOTE_NUMERIC_MENUS, LCD_BY_NUMBER
 from panel import CURRENT_LIMITS, MODEL, RTC_TITLE, SETTINGS, lcd_name, supported_profile
 
 HEADER = ["Meniu LCD", "Nume meniu", "Valoare actuală din invertor", "Explicația valorii", "Opțiuni posibile"]
@@ -111,7 +111,7 @@ def fields(nr, data, cfg):
         options = f"{setting.minimum:g}–{setting.request_max(data.get('bat_type_code')):g} {unit}, pas {setting.step:g}"
     else:
         options = "Dată și oră RTC"
-    if nr not in CSV_LCD_NUMBERS:
+    if nr not in REMOTE_NUMERIC_MENUS:
         options += "; numai manual, nu prin CSV"
     if value is None:
         return [nr, name, "", "Necitit", options]
@@ -179,11 +179,11 @@ def preview_csv(text, data, cfg):
             status = "Valoare lipsă/nesuportată; omis"
         elif desired == actual:
             status = "Identic"
-        elif nr == "39" or (nr in LCD_BY_NUMBER and nr not in CSV_LCD_NUMBERS):
+        elif nr == "39" or (nr in LCD_BY_NUMBER and nr not in REMOTE_NUMERIC_MENUS):
             status = "Numai manual"
         else:
             try:
-                if nr in CSV_LCD_NUMBERS:
+                if nr in REMOTE_NUMERIC_MENUS:
                     s = LCD_BY_NUMBER[nr]
                     payload = desired.replace(",", ".")
                     raw = s.decode(payload)

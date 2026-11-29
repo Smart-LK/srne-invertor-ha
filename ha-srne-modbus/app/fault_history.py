@@ -15,6 +15,7 @@ class Scan:
     records: list[dict]
     slots_read: int
     capacity: int
+    signature: tuple  # slot + all 16 words of each occupied slot (serial owner only)
 
     @property
     def complete(self):
@@ -39,9 +40,13 @@ class FaultHistory:
         self.mb = mb
         self.latest: Scan | None = None
         self.upper_bank_seen = False
+        self.unchanged_signature = None  # scoped to this connection, not inferred from firmware version
+
+    def state(self):
+        return {**self.latest.state(), "fault_clear_held": self.unchanged_signature is not None}
 
     def refresh(self) -> Scan:
-        records = []
+        records, signature = [], []
         readable = unsupported_upper = 0
         for slot in range(2 * BANK):
             address = BASE + slot * SLOT_WORDS
@@ -60,6 +65,7 @@ class FaultHistory:
             if slot >= BANK:
                 self.upper_bank_seen = True
             if code:  # zero is the protocol's explicit invalid/empty record
+                signature.append((slot, tuple(words)))
                 when = decode_clock(words[1:4])
                 records.append(
                     {
@@ -72,7 +78,9 @@ class FaultHistory:
         # Both 16- and 32-slot layouts are documented. Once an upper slot has
         # been readable on this connection, never downgrade because it vanished.
         short = not self.upper_bank_seen and readable == BANK and unsupported_upper == BANK
-        self.latest = Scan(records, readable, BANK if short else 2 * BANK)
+        self.latest = Scan(records, readable, BANK if short else 2 * BANK, tuple(signature))
+        if self.latest.complete and self.latest.signature != self.unchanged_signature:
+            self.unchanged_signature = None
         _LOG.info(
             "P10: %d înregistrări, %d/%d poziții lizibile", len(records), readable, self.latest.capacity
         )
@@ -87,6 +95,8 @@ class FaultHistory:
         count = len(before.records)
         if not count:
             return f"Istoric deja gol ({before.slots_read} poziții verificate); nu am scris."
+        if before.signature == self.unchanged_signature:
+            return f"Istoric neschimbat ({count} înregistrări). ACK-ul anterior nu a avut efect; nu am repetat scrierea."
         if not permitted():  # P10 takes time: recheck lease, deadline and connection
             return "Comandă expirată sau R/W revocat înainte de ștergere; nu am scris."
         ack = self.mb.write_registers(0xDF02, [0x00CC])
@@ -108,9 +118,12 @@ class FaultHistory:
             if ack:
                 return f"Ștergere confirmată: {observation} Erorile LCD active nu se șterg."
             return f"Istoric gol la recitire: {observation} Scriere neconfirmată: {receipt}."
-        detail = (
-            "aceleași înregistrări"
-            if after.records == before.records
-            else "lista s-a schimbat, dar nu este goală"
-        )
+        if after.signature == before.signature:
+            if ack:
+                self.unchanged_signature = after.signature
+                return (f"Istoric neșters: {count} → {count} înregistrări, aceleași înregistrări "
+                        "(ACK primit, fără efect la recitire).")
+            detail = "aceleași înregistrări"
+        else:
+            detail = "lista s-a schimbat, dar nu este goală"
         return f"Ștergere neconfirmată: {count} → {len(after.records)} înregistrări, {detail} ({receipt})."

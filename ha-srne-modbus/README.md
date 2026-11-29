@@ -94,4 +94,6 @@ Cele cinci indexuri de mai sus sunt publicate în **kWh**. Pentru **putere insta
 
 Entitățile pentru totalurile Ah rămân separate și nemodificate. Din 3.2.0, Vref este media primei perechi valide de praguri float/oprire descărcare, **fixată per invertor**, nu tensiunea instantanee a acumulatorului și nu o medie măsurată. Din 3.4.0, Vref este folosită pentru baza istorică, intervale fără eșantioane suficiente și modul `fixed`. În modul `interval` se aplică media Vbat numai la **diferențe noi de Ah**, nu la tot indexul. La timeout al blocului de totaluri nu se publică energie falsă de 0 kWh. Entitățile existente își păstrează `unique_id` pentru continuitatea automatizărilor și a statisticilor. Nu șterge istoricul pentru a actualiza aplicația. [Exemplu în cifre și limite](PANEL.md#ce-este-măsurat-și-ce-este-estimat).
 
+Pentru a autoriza numai anumite setări în automatizări, vezi [lista locală MQTT, topicurile și rezultatul structurat](DOCS.md#scriere-protejată-prin-mqtt).
+
 Senzorul **Rezultat comandă** și starea recitită sunt confirmarea utilă în HA, nu timestamp-ul la care a fost apăsat un buton. În mod normal, schimbările se fac din **Deschide interfața web** pe pagina add-on-ului.

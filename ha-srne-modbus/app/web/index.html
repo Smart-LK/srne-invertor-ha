@@ -38,6 +38,10 @@
       <aside aria-live="polite">
         <p class="eyebrow">REZULTAT COMANDĂ</p>
         <p id="result">Nicio comandă în această sesiune.</p>
+        <details id="receipt" hidden>
+          <summary>Detalii registru Modbus</summary>
+          <p id="receipt-words"></p>
+        </details>
         <p id="notice"></p>
       </aside>
       <section class="sheet" id="parameters">
@@ -56,6 +60,7 @@
         <div class="section-head">
           <h3>Istoricul invertorului</h3>
           <p id="history-summary"></p>
+          <button id="history-read" disabled>Recitește istoricul (fără ștergere)</button>
           <button id="clear" disabled>Șterge doar istoricul…</button>
           <ul id="history"></ul>
         </div>

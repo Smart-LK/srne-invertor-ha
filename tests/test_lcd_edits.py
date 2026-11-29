@@ -54,7 +54,7 @@ class ManualLCDTests(unittest.TestCase):
                 setting = LCD_BY_NUMBER[number]
                 target = app.command_value(setting.command, payload, app.DEFAULTS, source="panel")
                 self.assertEqual(target, word)
-                self.assertIn("verificat prin recitire", app.change_setting(mb, setting, target, lambda: True))
+                self.assertIn("verificat prin recitire", app.change_setting(mb, setting, target, lambda: True).message)
                 self.assertEqual([f for f in mb.frames if f[0] != 3], [(6, address, word)])
                 pos = mb.frames.index((6, address, word))
                 for fc, base, count in (mb.frames[pos - 1], mb.frames[pos + 1]):
@@ -76,7 +76,12 @@ class ManualLCDTests(unittest.TestCase):
                     return ack
                 mb.write_register = Mock(side_effect=apply)
                 mb.last_write_error = "fără ACK"
-                result = app.change_setting(mb, LCD_BY_NUMBER["11"], 157, lambda: True)
+                mb.last_write_exception = None
+                mb.last_write_sent = True
+                outcome = app.change_setting(mb, LCD_BY_NUMBER["11"], 157, lambda: True)
+                expected = "unchanged" if ack and after == 158 else "adjusted" if ack and after == 156 else "unverified"
+                self.assertEqual((outcome.status, outcome.ack, outcome.after), (expected, ack, after))
+                result = outcome.message
                 self.assertIn("neconfirmat", result)
                 self.assertIn("cerut: 31,4 V", result)
                 self.assertIn(words[0], result)
@@ -98,7 +103,7 @@ class ManualLCDTests(unittest.TestCase):
             with self.subTest(lcd=number, values=values):
                 mb = RegisterImage(values)
                 setting = LCD_BY_NUMBER[number]
-                self.assertIn(reason, app.change_setting(mb, setting, setting.decode(payload), lambda: permit))
+                self.assertIn(reason, app.change_setting(mb, setting, setting.decode(payload), lambda: permit).message)
                 self.assertFalse([frame for frame in mb.frames if frame[0] != 3])
         for n, text in [("09", "31.51"), ("09", "nan"), ("11", "31.9"), ("12", "121"), ("16", "1"),
                         ("08", "4"), ("10", "362"), ("33", "31"), ("38", "2300"), ("20", "-1")]:
@@ -226,4 +231,5 @@ class ACEnergyTests(unittest.TestCase):
         self.assertNotIn("device_class", sensor("battery_charge_total_ah"))
         self.assertNotIn("state_class", sensor("ac_load_source"))
         self.assertEqual(sensor("ac_load_source")["expire_after"], app.freshness_limit(app.DEFAULTS))
-        self.assertFalse(any(c.get("command_topic", "").split("/")[-1].startswith("lcd_") for c in configs.values()))
+        lcd_cmds = {c["command_topic"].split("/")[-1] for c in configs.values() if "/cmd/lcd_" in c.get("command_topic", "")}
+        self.assertEqual(lcd_cmds, {f"lcd_{n}" for n in ("04", "05", "09", "10", "11", "37", "38")})

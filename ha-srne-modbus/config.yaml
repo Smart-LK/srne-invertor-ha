@@ -1,6 +1,6 @@
 name: "SRNE Invertor Modbus"
 description: "Easun/SRNE HF2450S80H: USB-B Modbus RTU → MQTT Discovery. Doar citire implicit."
-version: "3.5.0"
+version: "3.6.0"
 # Păstrăm slug-ul din 3.0.1 pentru actualizare în loc, inclusiv opțiunile salvate.
 slug: srne_invertor
 url: https://github.com/Smart-LK/srne-invertor-ha
@@ -22,6 +22,7 @@ options:
   write_lock: false
   energy_voltage_mode: interval
   allow_service_commands: false
+  mqtt_write_allowlist: ["01", "02", "03", "06", "07", "22", "23", "24", "25", "26", "27", "28", "36", "39"]
   write_limit_total_a: 0
   write_limit_ac_a: 0
   write_limit_pv_a: 0
@@ -42,6 +43,8 @@ schema:
   write_lock: bool
   energy_voltage_mode: list(interval|fixed)
   allow_service_commands: bool
+  mqtt_write_allowlist:
+    - list(01|02|03|04|05|06|07|09|10|11|22|23|24|25|26|27|28|36|37|38|39|clear_faults|clear_stats|equalize|power_off|power_on|power_onoff)
   write_limit_total_a: int(0,80)
   write_limit_ac_a: int(0,80)
   write_limit_pv_a: int(0,80)

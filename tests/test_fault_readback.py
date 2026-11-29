@@ -96,8 +96,30 @@ class ClearTests(unittest.TestCase):
         scans, state, msg = self.execute(erase_at=100)
         self.assertEqual(scans, 3)
         self.assertEqual(state["fault_count"], 1)
-        self.assertIn("neconfirmată: 1 → 1", msg)
+        self.assertIn("Istoric neșters: 1 → 1", msg)
         self.assertIn("aceleași înregistrări", msg)
+
+    def test_hold_uses_occupied_slot_content_not_just_count_date_and_code(self):
+        # Field case: ACK, 16 still occupied out of 32 readable. Partial reads
+        # must not clear the hold, and a read-only refresh can detect real change.
+        mb = Mock(last_read_exception=None)
+        slots = [[31, 0x180B, 0x1C10, 0x3835] + [0] * 12 if i < 16 else [0] * 16 for i in range(32)]
+        mb.read_registers.side_effect = lambda addr, n: slots[(addr - 0xF800) // 16]
+        mb.write_registers.return_value = True
+        h = app.FaultHistory(mb)
+        with patch.object(app.time, "sleep"):
+            self.assertIn("Istoric neșters: 16 → 16", h.clear(lambda: True, Mock()))
+            self.assertTrue(h.state()["fault_clear_held"])
+            self.assertEqual(h.state()["fault_count"], 16)
+            self.assertIn("nu am repetat scrierea", h.clear(lambda: True, Mock()))
+            slots[31] = None; h.refresh()
+            self.assertTrue(h.state()["fault_clear_held"])
+            self.assertNotIn("fault_count", h.state())
+            slots[31] = [0] * 16; slots[0][15] = 42; h.refresh()
+            self.assertEqual(h.state()["fault_count"], 16)
+            self.assertFalse(h.state()["fault_clear_held"])
+        mb.write_registers.assert_called_once_with(0xDF02, [0x00CC])
+        mb.write_register.assert_not_called()
 
     def test_short_banks_distinguished_from_missing_data(self):
         for upper in ("padding", "illegal"):
@@ -170,7 +192,7 @@ class ClearAccessTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(app.mqtt, "Client"))
         self.enterContext(patch.object(app, "Timer"))
-        self.b = app.MqttBridge(app.DEFAULTS | {"read_only": False})
+        self.b = app.MqttBridge(app.DEFAULTS | {"read_only": False, "mqtt_write_allowlist": ["25", "clear_faults"]})
         self.b.publish({}, {"serial_number": "SIM", "model_code": 21, "fw_app_version": 6.64})
         self.token = self.b.set_access(True)["token"]
 

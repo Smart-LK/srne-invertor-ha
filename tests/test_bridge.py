@@ -160,8 +160,13 @@ class BridgeTests(unittest.TestCase):
         self.mb.write_register.assert_not_called()
         # Explicitly opt in, but a broker connection alone is not a serial connection.
         self.cfg["read_only"] = False
+        self.bridge = srne.MqttBridge(self.cfg)  # like an options restart, create an MQTT 5 client
         self.connect()
-        self.client.subscribe.assert_called_once_with("srne/cmd/+")
+        self.client.subscribe.assert_called_once()
+        subscription = self.client.subscribe.call_args
+        self.assertEqual(subscription.args, ("srne/cmd/+",))
+        options = subscription.kwargs["options"]
+        self.assertEqual((options.QoS, options.retainAsPublished, options.retainHandling), (0, True, 2))
         self.client.on_message(self.client, None, msg)
         self.mb.write_register.assert_not_called()
         self.bridge.publish({}, {**PROFILE, "fw_app_version": 6.63})
