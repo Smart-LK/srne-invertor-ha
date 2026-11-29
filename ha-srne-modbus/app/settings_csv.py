@@ -46,7 +46,6 @@ EXPLANATIONS = {
     "35": "Pragul de tensiune pentru revenire după protecția la subtensiune.",
     "37": "Pragul de tensiune pentru revenire din menținere la încărcarea boost.",
     "38": "Tensiunea AC țintă la ieșirea invertorului, nu tensiunea măsurată la intrarea AC.",
-    "39": "RTC în convenția iPower (an = 2000 + octetul anului), nu ora PC sau HA.",
 }
 LIMIT_MEANINGS = {
     "07": "Limita totală raportată de E20A la sondaj, în amperi; nu este curentul instantaneu și nici o confirmare a păstrării unei comenzi.",
@@ -102,18 +101,23 @@ def fields(nr, data, cfg):
             "Necitit" if value is None else LIMIT_MEANINGS[nr],
             f"Manual: 0–{cap or 80} A, pas 1 A; CSV: {options}",
         ]
-    setting = LCD_BY_NUMBER.get(nr)
-    name, key, unit = (setting.title, setting.field, setting.unit) if setting else (RTC_TITLE, "rtc_datetime", "")
+    if nr == "39":
+        value = data.get("rtc_datetime") or data.get("rtc_raw_time") or ""
+        base = data.get("rtc_year_base")
+        desc = f"RTC: an = {base} + YY (baza aleasă)." if base else "RTC: an calendaristic neconfirmat."
+        if words := data.get("rtc_words"):
+            desc += " 020C–020E: " + " / ".join(f"{w:04X}" for w in words)
+        return [nr, RTC_TITLE, value, desc, "Nu se importă din CSV"]
+    setting = LCD_BY_NUMBER[nr]
+    name, key, unit = setting.title, setting.field, setting.unit
     value = data.get(key)
     if nr in LCD_FIELD_LEGENDS:
         options = "LCD raportat: " + LCD_FIELD_LEGENDS[nr]
-    elif setting and setting.options:
+    elif setting.options:
         options = " | ".join(setting.options.values())
-    elif setting:
-        options = f"{setting.minimum:g}–{setting.request_max(data.get('bat_type_code')):g} {unit}, pas {setting.step:g}"
     else:
-        options = "Dată și oră RTC"
-    if setting and setting.read_only:
+        options = f"{setting.minimum:g}–{setting.request_max(data.get('bat_type_code')):g} {unit}, pas {setting.step:g}"
+    if setting.read_only:
         options += "; numai citire"
     elif nr not in REMOTE_NUMERIC_MENUS:
         options += "; numai manual, nu prin CSV"

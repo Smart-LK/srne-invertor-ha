@@ -163,11 +163,11 @@ class PanelTests(unittest.TestCase):
         now = datetime(2026, 11, 29, 10, 15, 3)
         with patch.object(app, "datetime", wraps=datetime) as clock, patch.object(mb, "read_rtc") as read, patch.object(mb, "write_registers") as write:
             clock.now.return_value = now; read.side_effect = [None, now, datetime(2020, 1, 1), now]
-            self.assertIn("necitit", mb.sync_rtc(lambda: True)); self.assertIn("nu a fost necesară", mb.sync_rtc(lambda: True))
+            self.assertIn("necitit", mb.sync_rtc(lambda: True, 2002)); self.assertIn("nu a fost necesară", mb.sync_rtc(lambda: True, 2002))
             write.assert_not_called(); write.return_value = True
-            self.assertIn("verificat", mb.sync_rtc(lambda: True))
+            self.assertIn("verificat", mb.sync_rtc(lambda: True, 2002))
             reg, words = write.call_args.args
-            self.assertEqual((reg, app.decode_clock(words)), (0x020C, now))
+            self.assertEqual((reg, app.decode_clock(words, 2002).when), (0x020C, now))
 
     def test_queue_is_bounded_does_not_survive_reconnect_or_stale_sample(self):
         with patch.object(app.mqtt, "Client"):

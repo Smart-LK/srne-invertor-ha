@@ -44,7 +44,7 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 
 | Adresa | Descriere |
 |--------|-----------|
-| 0x020C-020E | RTC (2000 + octetul anului, ca în iPower NT; sincronizare numai la cerere) |
+| 0x020C-020E | RTC: YY brut implicit. Bază de an selectabilă după verificarea LCD 39; nicio sincronizare automată |
 | 0x0220 | Temp DC side (x0.1 °C) |
 | 0x0221 | Temp AC side (x0.1 °C) |
 | 0x0222 | Temp trafo (x0.1 °C) |

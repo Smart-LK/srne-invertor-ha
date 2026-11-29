@@ -16,6 +16,9 @@ configuration:
   energy_voltage_mode:
     name: Tensiune pentru conversia incrementelor Ah în kWh
     description: interval folosește media Vbat observată în timp, cu Vref la date lipsă; fixed folosește numai Vref. Afectează doar creșterile viitoare.
+  rtc_year_mode:
+    name: Anul ceasului invertorului (LCD 39 și istoric)
+    description: Implicit unconfirmed arată YY brut, fără an calendaristic sau sincronizare. Alege baza numai după comparația cu anul de pe LCD 39. Schimbarea opțiunii nu scrie în invertor.
   allow_service_commands:
     name: Permite comenzi de service
     description: Acord suplimentar pentru pornire/oprire, ștergerea statisticilor și egalizare la plumb. Nu este necesar pentru ștergerea istoricului erorilor.

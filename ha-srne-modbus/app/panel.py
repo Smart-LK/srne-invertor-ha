@@ -4,7 +4,6 @@ Menu numbers are LCD identifiers, NOT Modbus addresses. This is a closed
 allowlist; no caller supplies an address or a free-form register value.
 """
 from dataclasses import dataclass
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from lcd_parameters import LCD_BY_COMMAND, LCD_FIELD_LEGENDS, LCD_PARAMETERS, ON_OFF
@@ -187,29 +186,6 @@ FAULTS = {
     62: "Supracurent raportat de BMS", 63: "Subtensiune raportată de BMS",
     64: "Supratensiune raportată de BMS",
 }
-
-
-# iPower NT on APP 6.64: each byte is binary, e.g. 0x180B is Nov 2024.
-RTC_YEAR_BASE = 2000
-
-
-def decode_clock(regs):
-    if not regs or len(regs) != 3 or any(type(v) is not int or not 0 <= v <= 0xFFFF for v in regs):
-        return None
-    ym, dh, ms = regs
-    if ym >> 8 > 99:
-        return None
-    try:
-        return datetime(RTC_YEAR_BASE + (ym >> 8), ym & 255, dh >> 8, dh & 255, ms >> 8, ms & 255)
-    except ValueError:
-        return None
-
-
-def encode_clock(dt):
-    year = dt.year - RTC_YEAR_BASE
-    if not 0 <= year <= 99:
-        raise ValueError("Anul nu poate fi reprezentat în RTC (2000–2099).")
-    return [year << 8 | dt.month, dt.day << 8 | dt.hour, dt.minute << 8 | dt.second]
 
 
 def fault_text(code: int) -> str:

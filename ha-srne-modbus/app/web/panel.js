@@ -8,6 +8,7 @@ const el = (tag, text, cls) => {
 };
 const fmt = (v, unit = "") =>
   v == null ? "Necitit" : `${typeof v === "number" ? v.toLocaleString("ro-RO") : v}${unit ? " " + unit : ""}`;
+const hexWords = (words) => words?.map((w) => w.toString(16).toUpperCase().padStart(4, "0")).join(" / ");
 let snapshot = { data: {}, menu: {}, writable: false },
   group = null,
   menuSignature = "",
@@ -148,7 +149,7 @@ function showTab(name) {
         send(
           "sync_clock",
           "1",
-          `Înlocuiești ora RTC ${snapshot.data.rtc_datetime} (convenția iPower) cu ora add-on-ului?`,
+          `Înlocuiești ora RTC ${snapshot.data.rtc_datetime} (baza aleasă: ${snapshot.data.rtc_year_base}) cu ora add-on-ului?`,
         );
       row.append(button);
       r.sync = button;
@@ -193,9 +194,16 @@ function updateRow(r) {
   if (item.number === "33" && Number.isInteger(value))
     current.textContent = `Cod ${String(value).padStart(2, "0")}${d.bms_protocol_name && !d.bms_protocol_name.startsWith("protocol ") ? " · " + d.bms_protocol_name : ""}`;
   if (r.sync) {
-    r.sync.disabled = !snapshot.writable || value == null;
-    const raw = d.rtc_words?.map((word) => word.toString(16).toUpperCase().padStart(4, "0")).join(" / ");
-    r.clockInfo.textContent = raw ? `020C–020E: ${raw} · an în convenția iPower (2000 + YY).` : "";
+    const raw = hexWords(d.rtc_words);
+    r.sync.disabled = !snapshot.writable || !d.rtc_datetime;
+    if (!d.rtc_datetime && d.rtc_raw_time) current.textContent = d.rtc_raw_time;
+    if (raw && !d.rtc_raw_time) current.textContent = "Dată RTC nevalidă";
+    let note = d.rtc_year_base ? `Bază aleasă: ${d.rtc_year_base} + YY.` : "An calendaristic neconfirmat.";
+    if (d.rtc_raw_time && !d.rtc_year_base) {
+      const yy = d.rtc_words[0] >> 8;
+      note += ` Compară cu anul de pe LCD 39: ${2002 + yy} cu baza 2002 sau ${2000 + yy} cu baza 2000 (iPower). Nu sincroniza pentru probă.`;
+    }
+    r.clockInfo.textContent = raw ? `020C–020E: ${raw} · ${note}` : "";
   }
   if (!input) return;
   const reason =
@@ -351,12 +359,18 @@ function render() {
     : d.fault_count == null
       ? `Citire incompletă: ${d.fault_history_slots}/${d.fault_history_capacity} poziții lizibile.`
       : `Înregistrări: ${d.fault_count} · ${d.fault_history_slots} poziții verificate.`;
+  if (history?.length)
+    $("history-summary").textContent += d.rtc_year_base
+      ? ` Date RTC cu baza aleasă: ${d.rtc_year_base} + YY.`
+      : " An calendaristic neconfirmat. YY este octetul citit din fiecare înregistrare, nu anul de pe PC.";
   if (d.fault_clear_held)
     $("history-summary").textContent +=
       " Invertorul a dat ACK, dar a păstrat aceleași înregistrări. Poți reciti lista; ștergerea nu se repetă cât timp este neschimbată.";
   $("history").replaceChildren(
     ...(history?.length
-      ? history.map((r) => el("li", `${r.time || "Dată nevalidă"} — ${r.desc}`))
+      ? history.map((r) =>
+          el("li", `${r.time || r.time_raw || `Dată RTC nevalidă (${hexWords(r.rtc_words)})`} — ${r.desc}`),
+        )
       : [el("li", d.fault_count === 0 ? "Nicio înregistrare." : "Istoricul nu a fost citit integral.")]),
   );
   $("clear").textContent = snapshot.clearing_history ? "Verific istoricul…" : "Șterge doar istoricul…";

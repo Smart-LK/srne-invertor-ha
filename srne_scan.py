@@ -303,10 +303,8 @@ def scan_live_rtc(ser, addr):
     regs, status = read_regs(ser, addr, 0x020C, 3)
     if status == 'ok':
         r0, r1, r2 = regs
-        try:
-            p(f"  [020C-020E] RTC: {(r0>>8)+2000}-{r0&0xFF:02d}-{r1>>8:02d} {r1&0xFF:02d}:{r2>>8:02d}:{r2&0xFF:02d}")
-        except Exception as e:
-            p(f"  [020C-020E] RTC raw: {regs} ({e})")
+        p(f"  [020C-020E] RTC: YY brut {r0 >> 8} · {r1 >> 8:02}.{r0 & 255:02}. "
+          f"{r1 & 255:02}:{r2 >> 8:02}:{r2 & 255:02} · {r0:04X}/{r1:04X}/{r2:04X}")
     else:
         p(f"  [020C-020E] -> {status}")
 

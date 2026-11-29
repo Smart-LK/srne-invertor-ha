@@ -47,6 +47,11 @@ def setup_logger():
 log = logging.getLogger("scan")
 def p(m=""): log.info(m)
 
+def raw_rtc(words):
+    ym, dh, ms = words
+    return (f"YY brut {ym >> 8} · {dh >> 8:02}.{ym & 255:02}. "
+            f"{dh & 255:02}:{ms >> 8:02}:{ms & 255:02} · {ym:04X}/{dh:04X}/{ms:04X}")
+
 def crc16(data):
     crc = 0xFFFF
     for b in data:
@@ -177,9 +182,7 @@ def scan_p02(ser, addr):
     time.sleep(0.1)
     r,s=read_regs(ser,addr,0x020C,3)
     if s=="ok":
-        r0,r1,r2=r
-        try: p(f"  [020C-020E] RTC: {(r0>>8)+2000}-{r0&0xFF:02d}-{r1>>8:02d} {r1&0xFF:02d}:{r2>>8:02d}:{r2&0xFF:02d}  (iPower NT)")
-        except: p(f"  [020C-020E] RTC raw: {r}")
+        p(f"  [020C-020E] RTC: {raw_rtc(r)}")
     else: p(f"  [020C-020E] RTC -> {s}")
     time.sleep(0.1)
     # 0x0210 new format AC data block (v1.96)
@@ -465,11 +468,7 @@ def scan_p09(ser, addr):
         p(f"  [F03D] GridLoad today:     {r[1]*0.1:.1f} kWh")
         p(f"  [F03E] InvWork today:      {r[2]} min  *** INV WORK TODAY ***")
         p(f"  [F03F] GridWork today:     {r[3]} min")
-        r0=r[4]; r1=r[5]; r2=r[6]
-        try:
-            yr=(r0>>8)+2000
-            p(f"  [F040-F042] PowerOnTime:   {yr}-{r0&0xFF:02d}-{r1>>8:02d} {r1&0xFF:02d}:{r2>>8:02d}:{r2&0xFF:02d}")
-        except: p(f"  [F040-F042] PowerOnTime:   raw {r0:#06x} {r1:#06x} {r2:#06x}")
+        p(f"  [F040-F042] PowerOnTime:   {raw_rtc(r[4:7])}")
         p(f"  [F046-F047] GridChgTotal:  {u32(r[10],r[11])} Ah")
         p(f"  [F048-F049] LoadLineTotal: {u32(r[12],r[13])*0.1:.1f} kWh")
         p(f"  [F04A] InvWorkTotal:       {r[14]} h  *** INV WORK TOTAL ***")
@@ -491,14 +490,9 @@ def scan_p10(ser, addr):
                 p(f"  [F{base:04X}] Record {rec:2d}: EMPTY")
             else:
                 fault_count+=1
-                r0=r[1]; r1=r[2]; r2=r[3]
-                try:
-                    yr=(r0>>8)+2000
-                    t=f"{yr}-{r0&0xFF:02d}-{r1>>8:02d} {r1&0xFF:02d}:{r2>>8:02d}:{r2&0xFF:02d}"
-                except: t=f"raw {r0:#06x} {r1:#06x} {r2:#06x}"
                 fdesc=FAULT_CODES.get(fc,f"code {fc}")
                 p(f"  [F{base:04X}] Record {rec:2d}: FAULT {fc} = {fdesc}")
-                p(f"           Time: {t}")
+                p(f"           Time: {raw_rtc(r[1:4])}")
                 p(f"           Data: {[f'0x{v:04X}' for v in r[4:16]]}")
         else: p(f"  [F{base:04X}] Record {rec:2d} -> {s}")
         time.sleep(0.05)

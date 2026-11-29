@@ -1,6 +1,12 @@
 # Changelog — SRNE Invertor Modbus HA Addon
 
-## [3.6.2] — 2026-11-29
+## [3.6.3] — 2026-11-29
+
+- **Meniul 39 și istoricul P10:** o citire USB confirmă octetul anului, nu data reală a evenimentului. Implicit (`rtc_year_mode: unconfirmed`), panoul și CSV arată zi/lună, oră și YY brut. În MQTT se păstrează codurile, ordinea RTC și cuvintele brute; nu se publică o dată calendaristică pentru ultima eroare până la alegerea bazei. Nu se modifică istoricul din invertor sau din HA.
+- Pentru aceeași citire `YY=24`, `base_2002` înseamnă 2026, iar `base_2000` înseamnă 2024 (afișajul iPower). Alege baza numai după comparația cu anul de pe LCD 39. Schimbarea opțiunii nu scrie nimic. Sincronizarea este blocată cu an neconfirmat, inclusiv prin MQTT; cu bază aleasă rămâne explicită, protejată și verificată prin recitire.
+- Statisticile relative și indexul zilnic AC-in folosesc **ziua brută** chiar și fără an calendaristic. Indexurile zilnice vechi sunt convertite folosind convenția versiunii care le-a salvat, fără reset sau recalcularea energiei. Sursa cumulativă nu se schimbă.
+
+## [3.6.2] — 2026-11-29 (versiune de ramură)
 
 - Pe baza [citirilor iPower NT pe APP 6.64](IPOWER-NT-SMX-II.md), 32 se citește direct (`E215 × 1`), independent de 33 (`E21B × 1`). Un cuvânt `7FFF` rămâne indisponibil, nu declanșează o nouă sondare și nu devine „Disable”. Perechea de compatibilitate se încearcă numai în lipsa unui cuvânt. 32 rămâne numai pentru citire.
 - Panoul distinge limita 07 de curentul măsurat la 0102. Pentru verificarea comenzilor 07/28/36 se recitește un singur registru. Scările P05 de pachet și protecțiile de scriere nu se schimbă. Exportul iPower nu se acceptă ca backup al panoului.

@@ -16,6 +16,9 @@ configuration:
   energy_voltage_mode:
     name: Voltage for converting new Ah to kWh
     description: interval uses time-averaged observed Vbat, falling back to Vref for missing data; fixed always uses Vref. Only future increments are affected.
+  rtc_year_mode:
+    name: Inverter clock year (LCD 39 and history)
+    description: The default unconfirmed mode shows raw YY without a calendar year and blocks clock sync. Choose a base only after comparing the raw year with LCD 39. Changing this option does not write to the inverter.
   allow_service_commands:
     name: Allow service commands
     description: Additional opt-in for power, energy counter reset and lead-acid equalization. Not required to clear fault history.
