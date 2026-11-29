@@ -60,10 +60,7 @@
         <div class="section-head">
           <h3>Istoricul invertorului</h3>
           <p id="history-summary"></p>
-          <p>
-            Recitirea nu modifică nimic. Pe aparatul testat, istoricul a rămas neschimbat după cererea de
-            ștergere.
-          </p>
+          <p id="history-map"></p>
           <button id="history-read" disabled>Recitește istoricul (fără ștergere)</button>
           <button id="clear" disabled>Șterge doar istoricul…</button>
           <ul id="history"></ul>
@@ -112,6 +109,17 @@
             <p id="conversion-help"></p>
             <dl id="conversion-values"></dl>
           </details>
+        </div>
+      </section>
+      <section class="sheet" id="diagnostics" hidden>
+        <div class="section-head">
+          <p class="eyebrow">NUMAI CITIRE · FC03</p>
+          <h2>Diagnostic protocol</h2>
+          <p>001C este versiunea de protocol, nu anul fabricației sau versiunea APP.</p>
+          <dl id="protocol-info"></dl>
+          <h3>Citiri extinse</h3>
+          <p id="extended-status"></p>
+          <div id="extended-rows"></div>
         </div>
       </section>
       <section class="sheet" id="transfer" hidden>

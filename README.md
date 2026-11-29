@@ -12,10 +12,11 @@ HAOS pe Dell Wyse (master) ── USB-A ↔ USB-B ── invertor (slave Modbus)
 
 > ⚠️ **Portul RS485 WiFi / SmartESS al invertorului rămâne GOL.** Nu pune un al doilea master pe magistrala de monitorizare. Lasă legătura funcțională invertor ↔ JBD pe **SRNE**; Pylontech nu funcționează în configurația testată. Citirea și editarea pragurilor nu schimbă protocolul BMS.
 
-## Panou invertor · 3.6.3
+## Panou invertor · 3.7.0
 
 **Deschide interfața web** pe pagina add-on-ului. În fila cu **R/W** poți edita, de exemplu, `07_Limită de curent total de încărcare`, `08_Profil acumulator` sau `11_Tensiune de menținere`. Confirmi un singur meniu; panoul recitește registrul. Dacă invertorul păstrează valoarea veche, vezi **cerut / recitit**, nu o confirmare falsă. Nu trebuie să întrerupi bucla BMS.
 
+- **[Audit complet al registrelor V1.7–V2.04 pe acest HF](ha-srne-modbus/AUDIT-REGISTRE-HF.md):** în fila **Diagnostic protocol** vezi `001C`, magistrala DC și curenții distincți rețea / invertor / sarcină. Citirile extinse sunt opționale și nu oferă comenzi noi.
 - **Sarcină AC:** sursa de la ieșire (invertor sau bypass) este distinctă de linia **Rețea de rezervă: V / Hz** și de contorul **Import energie AC** în kWh.
 - **Acumulator:** în buclă închisă, SOC și tensiunea vin de la BMS prin invertor. În buclă deschisă, SOC este estimat de invertor. Conversia Ah → kWh rămâne o estimare. [LCD 32/33: citirea brută, sursele și comparația cu aplicația SRNE](ha-srne-modbus/REGISTRE-SMX-II.md).
 - **Erori:** poți **reciti istoricul fără ștergere**, chiar și în R. Dacă după ACK rămân aceleași înregistrări, ele rămân vizibile și comanda nu se repetă pe aceeași listă. Alarmele LCD active sunt separate. La **39** și în P10 vezi implicit ziua, luna, ora și **YY brut**. Anul calendaristic se afișează numai după alegerea bazei comparate cu LCD-ul; nici iPower, nici ora HA nu datează singure o eroare.

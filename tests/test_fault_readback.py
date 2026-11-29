@@ -17,9 +17,11 @@ class HistoryWire:
     """RTU device with one active alarm and an independent, optionally slow P10 erase."""
 
     def __init__(
-        self, *, erase_at=2, reject=False, wrong_ack=False, lost_ack=False, new_fault=False, upper="normal"
+        self, *, erase_at=2, reject=False, wrong_ack=False, lost_ack=False, new_fault=False, upper="normal", revision=196
     ):
         self.wrong_ack, self.lost_ack, self.new_fault = wrong_ack, lost_ack, new_fault
+        self.revision = revision
+        self.reads = []
         self.scan = 0
         self.erase_at, self.reject, self.upper = erase_at, reject, upper
         self.writes = []
@@ -37,10 +39,14 @@ class HistoryWire:
         unit, fc, addr, count = struct.unpack(">BBHH", frame[:6])
         assert unit == 1 and app._crc16(frame[:-2]) == int.from_bytes(frame[-2:], "little")
         if fc == 3:
-            if addr == 0x0204:
+            self.reads.append((addr, count))
+            if addr == 0x001C:
+                assert count == 1
+                words = [self.revision]
+            elif addr == 0x0204:
                 words = self.active
             else:
-                assert addr in range(0xF800, 0xFA00, 16) and count == 16
+                assert addr in range(0xF800, 0xF900 if self.revision == 170 else 0xFA00, 16) and count == 16
                 if addr == 0xF800:
                     self.scan += 1
                 empty = self.writes and not self.reject and self.scan >= self.erase_at
@@ -56,25 +62,26 @@ class HistoryWire:
                     words = [0xFFFF] * count
                 pdu = struct.pack(f">BBB{count}H", unit, 3, count * 2, *words)
         else:
-            # No FC06 echo, reset, clear-stats or P10 slot writes allowed.
+            # Only the single expected erase for this simulated revision.
             self.writes.append(frame)
-            assert frame[:-2] == bytes.fromhex("01 10 DF 02 00 01 02 00 CC")
-            pdu = bytes([1, 0x90, 3]) if self.reject else frame[:6]
+            expected = "01 06 DF 05 00 01" if self.revision == 170 else "01 10 DF 02 00 01 02 00 CC"
+            assert frame[:-2] == bytes.fromhex(expected)
+            pdu = bytes([1, fc | 0x80, 3]) if self.reject else frame[:6]
             if self.lost_ack:
                 return  # command applied, but no response on the wire
             if self.wrong_ack:
-                pdu = bytes.fromhex("01 10 df 02 00 02")  # valid CRC but count 2 ≠ requested count 1
+                pdu = frame[:5] + b"\x02"  # valid CRC but wrong FC06 value / FC16 count
         self.reply = pdu + struct.pack("<H", app._crc16(pdu))
 
 
 class ClearTests(unittest.TestCase):
-    def execute(self, **options):
+    def execute(self, *, expect_write=True, **options):
         mb = app.ModbusRTU("sim", read_only=False)
         wire = mb._ser = HistoryWire(**options)
         bridge = Mock()
         bridge.permits.return_value = True
         request = app.Request("clear_faults", 1, 0, float("inf"))
-        history = app.FaultHistory(mb)
+        history = app.FaultHistory(mb, protocol_raw=wire.revision, clear_map={170: "v1_7", 196: "v1_96", 204: "v2_04"}[wire.revision])
         # Advance synthetic time even when the simulated device sends no ACK.
         with (
             patch.object(app.time, "sleep"),
@@ -82,7 +89,7 @@ class ClearTests(unittest.TestCase):
         ):
             app.perform_command(mb, bridge, request, history)
             live = active_faults(mb.read_registers(0x0204, 4))
-        self.assertEqual(len(wire.writes), 1)
+        self.assertEqual(len(wire.writes), int(expect_write))
         self.assertEqual(live["active_faults_lcd"], ["LCD 14: Suprasarcină la ieșirea invertorului"])
         return wire.scan, history.latest.state(), bridge.report.call_args.args[0]
 
@@ -91,6 +98,15 @@ class ClearTests(unittest.TestCase):
         self.assertEqual(scans, 3)
         self.assertEqual(state["fault_count"], 0)
         self.assertIn("Ștergere confirmată: 1 → 0", msg)
+
+    def test_only_the_selected_edition_specific_erase_frame_is_sent(self):
+        for revision, count in [(170, 16), (196, 32), (204, 32)]:
+            with self.subTest(revision=revision):
+                _, state, msg = self.execute(revision=revision)
+                self.assertEqual(state["fault_history_slots"], count)
+                self.assertIn("Ștergere confirmată: 1 → 0", msg)
+                _, _, msg = self.execute(revision=revision, wrong_ack=True)
+                self.assertIn("Scriere neconfirmată", msg)  # no fallback to the other erase frame
 
     def test_ack_without_effect_is_failure(self):
         scans, state, msg = self.execute(erase_at=100)
@@ -104,14 +120,23 @@ class ClearTests(unittest.TestCase):
         # must not clear the hold, and a read-only refresh can detect real change.
         mb = Mock(last_read_exception=None)
         slots = [[31, 0x180B, 0x1C10, 0x3835] + [0] * 12 if i < 16 else [0] * 16 for i in range(32)]
-        mb.read_registers.side_effect = lambda addr, n: slots[(addr - 0xF800) // 16]
+        mb.read_registers.side_effect = lambda addr, n: [196] if addr == 0x001C else slots[(addr - 0xF800) // 16]
         mb.write_registers.return_value = True
-        h = app.FaultHistory(mb)
+        h = app.FaultHistory(mb, protocol_raw=196, clear_map="v1_96")
         with patch.object(app.time, "sleep"):
             self.assertIn("Istoric neșters: 16 → 16", h.clear(lambda: True, Mock()))
             self.assertTrue(h.state()["fault_clear_held"])
             self.assertEqual(h.state()["fault_count"], 16)
             self.assertIn("nu am repetat scrierea", h.clear(lambda: True, Mock()))
+            h.observe_revision(None)
+            h.refresh()
+            self.assertTrue(h.state()["fault_clear_held"])
+            h.observe_revision(170)
+            slots[0][15] += 1  # a different map cannot release this connection's hold
+            h.refresh()
+            self.assertTrue(h.state()["fault_clear_held"])
+            h.observe_revision(196)
+            slots[0][15] -= 1
             slots[31] = None; h.refresh()
             self.assertTrue(h.state()["fault_clear_held"])
             self.assertNotIn("fault_count", h.state())
@@ -121,13 +146,13 @@ class ClearTests(unittest.TestCase):
         mb.write_registers.assert_called_once_with(0xDF02, [0x00CC])
         mb.write_register.assert_not_called()
 
-    def test_short_banks_distinguished_from_missing_data(self):
+    def test_v196_short_or_disappearing_bank_is_incomplete_never_a_smaller_capacity(self):
         for upper in ("padding", "illegal"):
             with self.subTest(upper=upper):
-                scans, state, msg = self.execute(upper=upper)
-                self.assertEqual(scans, 2)
-                self.assertEqual(state["fault_count"], 0)
-                self.assertIn("16 poziții recitite", msg)
+                scans, state, msg = self.execute(upper=upper, expect_write=False)
+                self.assertEqual(scans, 1)
+                self.assertNotIn("fault_count", state)
+                self.assertIn("16/32 poziții", msg)
         scans, state, msg = self.execute(upper="lost")
         self.assertEqual(scans, 3)
         self.assertNotIn("fault_count", state)
@@ -168,7 +193,7 @@ class ClearTests(unittest.TestCase):
         ]:
             with self.subTest(slots=slots, count=count):
                 mb.read_registers.side_effect = reads
-                history = app.FaultHistory(mb)
+                history = app.FaultHistory(mb, protocol_raw=196, clear_map="v1_96")
                 msg = history.clear(lambda: True, Mock())
                 self.assertIn("nu am scris", msg)
                 self.assertEqual(history.latest.slots_read, slots)
@@ -178,7 +203,7 @@ class ClearTests(unittest.TestCase):
 
     def test_known_upper_bank_cannot_silently_shrink_on_later_poll_or_baseline(self):
         mb = Mock(last_read_exception=None)
-        history = app.FaultHistory(mb)
+        history = app.FaultHistory(mb, protocol_raw=196, clear_map="v1_96")
         full = [[21] + [0] * 15] + [[0] * 16] * 31
         shortened = full[:16] + [[0x7FFF] * 16] * 16
         mb.read_registers.side_effect = full + shortened + shortened
@@ -192,8 +217,8 @@ class ClearAccessTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(app.mqtt, "Client"))
         self.enterContext(patch.object(app, "Timer"))
-        self.b = app.MqttBridge(app.DEFAULTS | {"read_only": False, "mqtt_write_allowlist": ["25", "clear_faults"]})
-        self.b.publish({}, {"serial_number": "SIM", "model_code": 21, "fw_app_version": 6.64})
+        self.b = app.MqttBridge(app.DEFAULTS | {"read_only": False, "fault_history_clear_map": "v1_96", "mqtt_write_allowlist": ["25", "clear_faults"]})
+        self.b.publish({"protocol_version_raw": 196}, {"serial_number": "SIM", "model_code": 21, "fw_app_version": 6.64})
         self.token = self.b.set_access(True)["token"]
 
     def test_duplicate_survives_neither_queue_nor_worker_handoff(self):
@@ -240,7 +265,7 @@ class ClearAccessTests(unittest.TestCase):
 
                 mb.read_registers.side_effect = read
                 with patch.object(app.time, "monotonic", side_effect=lambda: now):
-                    app.perform_command(mb, b, req, app.FaultHistory(mb))
+                    app.perform_command(mb, b, req, app.FaultHistory(mb, protocol_raw=196, clear_map="v1_96"))
                 self.assertEqual(mb.read_registers.call_count, 32)
                 self.assertIn("nu am scris", b.last_result)
                 mb.write_registers.assert_not_called()
@@ -255,7 +280,7 @@ class MenuAndLCDTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 mb = Mock(last_read_exception=None)
                 mb.read_registers.side_effect = lambda addr, n: {(0xE215, 1): [mode], (0xE21B, 1): [7]}[addr, n]
-                state = read_bms_state(mb, app.BLOCKS, [21, 0, 0, 0])
+                state = read_bms_state(mb, app.BLOCKS, [21, 0, 0, 0], 196)
                 self.assertEqual(mb.read_registers.call_args_list, [call(0xE215, 1), call(0xE21B, 1)])
                 self.assertEqual((state["lcd_bms_bus"], state["bms_interface_code"], state["bms_protocol"]), (label, mode, 7))
                 self.assertEqual(state["bms_link"], "configured" if mode else "open")
@@ -270,7 +295,7 @@ class MenuAndLCDTests(unittest.TestCase):
             with self.subTest(direct=missing):
                 mb.read_registers.reset_mock()
                 mb.read_registers.side_effect = [missing, [0, 1], [7]]
-                state = read_bms_state(mb, app.BLOCKS, [21, 0, 0, 0])
+                state = read_bms_state(mb, app.BLOCKS, [21, 0, 0, 0], 196)
                 self.assertEqual(mb.read_registers.call_args_list, [call(0xE215, 1), call(0xE214, 2), call(0xE21B, 1)])
                 self.assertEqual(state["bms_loop_status"], "Buclă închisă (RS485 · SRNE/WOW)")
                 self.assertIn("BMS prin invertor", state["battery_soc_label"])
@@ -281,7 +306,7 @@ class MenuAndLCDTests(unittest.TestCase):
     def test_missing_or_unmapped_interface_is_not_inferred_from_protocol_or_previous_sample(self):
         mb = Mock(last_read_exception=None)
         mb.read_registers.side_effect = [[1], [7]]
-        self.assertEqual(read_bms_state(mb, app.BLOCKS, [0]*4)["lcd_bms_bus"], "RS485 (485)")
+        self.assertEqual(read_bms_state(mb, app.BLOCKS, [0]*4, 196)["lcd_bms_bus"], "RS485 (485)")
         for reads, exc, raw, problem in [
             ([[0x7FFF]], None, 0x7FFF, "indisponibilă (0x7FFF)"),
             ([[0xFFFF]], None, 0xFFFF, "indisponibilă (0xFFFF)"),
@@ -294,7 +319,7 @@ class MenuAndLCDTests(unittest.TestCase):
                 mb.last_read_exception = exc
                 mb.read_registers.reset_mock()
                 mb.read_registers.side_effect = [*reads, [7]]
-                state = read_bms_state(mb, app.BLOCKS, [0]*4)
+                state = read_bms_state(mb, app.BLOCKS, [0]*4, 196)
                 info = state["bms_reads"]["32"]
                 self.assertEqual(info["raw"], raw)
                 self.assertIn(problem, info["problem"])
@@ -315,7 +340,7 @@ class MenuAndLCDTests(unittest.TestCase):
         replies = [bytes.fromhex(s) for s in ("01 83 02", "01 83 04", "01 03 02 00 07")]
         wire.read.side_effect = [pdu + struct.pack("<H", app._crc16(pdu)) for pdu in replies]
         with patch.object(app.time, "sleep"):
-            state = read_bms_state(mb, app.BLOCKS, [0] * 4)
+            state = read_bms_state(mb, app.BLOCKS, [0] * 4, 196)
         self.assertEqual([c.args[0] for c in wire.write.call_args_list],
                          [app._fc03(1, addr, n) for addr, n in [(0xE215, 1), (0xE214, 2), (0xE21B, 1)]])
         self.assertEqual(state["bms_reads"]["32"]["trace"],
@@ -326,7 +351,7 @@ class MenuAndLCDTests(unittest.TestCase):
     def test_bad_protocol_does_not_hide_a_readable_interface(self):
         mb = Mock(last_read_exception=2)
         mb.read_registers.side_effect = [[2], None]
-        state = read_bms_state(mb, app.BLOCKS, [0] * 4)
+        state = read_bms_state(mb, app.BLOCKS, [0] * 4, 196)
         self.assertEqual(state["lcd_bms_bus"], "CAN (CAN)")
         self.assertEqual(state["bms_link"], "unknown")
         self.assertNotIn("bms_protocol", state)
@@ -344,7 +369,7 @@ class MenuAndLCDTests(unittest.TestCase):
             (1, 7, None),
             (1, 7, [0, 0, 0, 0xFFFF]),
         ]:
-            state = provenance(mode, proto, faults)
+            state = provenance(mode, proto, faults, 196)
             self.assertIsNone(state["bms_loop_status"])
             self.assertEqual(state["bms_link"], "unknown")
             self.assertEqual(

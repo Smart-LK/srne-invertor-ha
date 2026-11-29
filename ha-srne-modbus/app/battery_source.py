@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, replace
 
 from lcd_parameters import BUS_OPTIONS, LCD_BY_NUMBER
 from panel import complete_faults
+from protocol_revision import MODERN_MAPS
 
 LABELS = {
     "configured": ("SOC acumulator (BMS prin invertor)", "Tensiune acumulator (BMS prin invertor)"),
@@ -63,24 +64,29 @@ def read_bms_menu(mb, number: str, blocks) -> MenuRead:
     return result
 
 
-def read_bms_state(mb, blocks, faults):
+def read_bms_state(mb, blocks, faults, revision=None):
     bus = read_bms_menu(mb, "32", blocks)
     protocol = read_bms_menu(mb, "33", blocks)  # independent: even DIS can have a stored protocol
+    if bus.raw == 2 and revision not in MODERN_MAPS:
+        bus = replace(bus, problem="E215 = 0x0002: CAN nu este confirmat pentru această hartă.")
     return {
-        **provenance(bus.raw, protocol.raw, faults),
+        **provenance(bus.raw, protocol.raw, faults, revision),
         "bms_reads": {"32": asdict(bus), "33": asdict(protocol)},
     }
 
 
-def provenance(mode, protocol, faults):
-    bus = BUS.get(mode)
+def provenance(mode, protocol, faults, revision=None):
+    # In the July V1.7 table E215 is a boolean enable, not a transport selector.
+    bus = BUS.get(mode) if revision in MODERN_MAPS else {0: "Dezactivat", 1: "BMS activat"}.get(mode)
     valid_protocol = protocol in range(31)  # zero is a protocol, not "off"
     protocol_name = PROTOCOL.get(protocol, f"protocol {protocol}") if valid_protocol else None
-    info = " · ".join(s for s in (bus, protocol_name) if s) if mode in (1, 2) else None
+    info = " · ".join(s for s in (bus, protocol_name) if s) if bus and mode in (1, 2) else None
     if mode == 0:
         key, status = "open", "Buclă deschisă"
     elif faults and 58 in faults:
         key, status = "lost", "Comunicație BMS pierdută (LCD 58)"
+    elif mode == 1 and revision not in MODERN_MAPS:
+        key, status = "unknown", "BMS activat · transport neconfirmat"
     elif info and valid_protocol and complete_faults(faults):
         key, status = "configured", f"Buclă închisă ({info})"
     else:
@@ -94,7 +100,8 @@ def provenance(mode, protocol, faults):
         "battery_voltage_label": LABELS[key][1],
     }
     if bus:
-        result.update(bms_interface_code=mode, lcd_bms_bus=BUS_OPTIONS[mode])
+        label = "BMS activat (ENA)" if mode == 1 and revision not in MODERN_MAPS else BUS_OPTIONS[mode]
+        result.update(bms_interface_code=mode, lcd_bms_bus=label)
     if valid_protocol:
         result.update(bms_protocol=protocol, bms_protocol_name=protocol_name)
     if info:

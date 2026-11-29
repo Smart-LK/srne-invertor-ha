@@ -12,6 +12,7 @@ const hexWords = (words) => words?.map((w) => w.toString(16).toUpperCase().padSt
 let snapshot = { data: {}, menu: {}, writable: false },
   group = null,
   menuSignature = "",
+  historySignature = null,
   sending = false;
 const rows = new Map();
 
@@ -66,6 +67,8 @@ function showTab(name) {
   $("parameters").hidden = !(name in snapshot.menu);
   $("faults").hidden = name !== "Erori";
   $("energy").hidden = name !== "Energie";
+  $("diagnostics").hidden = name !== "Diagnostic protocol";
+  if (name === "Diagnostic protocol") renderDiagnostics(snapshot.data);
   $("transfer").hidden = name !== "Setări CSV";
   $("group").textContent = name;
   if (name === "Energie") renderWeek();
@@ -233,6 +236,56 @@ function updateRow(r) {
       : "");
 }
 
+function renderDiagnostics(d) {
+  const entries = [
+    [
+      "Protocol (001C brut)",
+      d.protocol_version_raw == null
+        ? null
+        : `${d.protocol_version_raw} · 0x${hexWords([d.protocol_version_raw])}`,
+    ],
+    ["Versiune protocol / APP", `${d.protocol_version || "—"} / ${d.fw_app_version ?? "—"}`],
+    ["Data compilării (nu fabricației)", d.cpu_build_time],
+    ["Tensiune magistrală DC (0212)", fmt(d.bus_voltage, "V")],
+    ["Curent rețea (0214)", fmt(d.grid_current, "A")],
+    ["Curent inductiv invertor (0217)", fmt(d.inverter_inductive_current, "A")],
+    ["Curent sarcină (0219)", fmt(d.ac_output_current, "A")],
+    [
+      "Adresă RS485 raportată (001A) / setată (E200)",
+      `${d.rs485_address_reported ?? "—"} / ${d.rs485_address_setting ?? "—"}`,
+    ],
+    ["Capacitate configurare (E002 brut, neconfirmat)", d.bat_nominal_cap_raw],
+    ["Mod paralel (E201 brut)", d.parallel_mode_raw],
+    [
+      "Înregistrare erori (E213)",
+      d.fault_recording_enabled == null ? null : d.fault_recording_enabled ? "Activată" : "Dezactivată",
+    ],
+  ];
+  $("protocol-info").replaceChildren(
+    ...entries.flatMap(([name, value]) => [el("dt", name), el("dd", fmt(value))]),
+  );
+  $("extended-status").textContent = d.register_diagnostics
+    ? "Observații din ultimul sondaj al fiecărui bloc. Cuvintele zero nu dovedesc implementarea unei funcții."
+    : "Opționale: read_extended_diagnostics în configurare, pe profilul HF identificat. Nu sunt necesare pentru telemetrie.";
+  $("extended-rows").replaceChildren(
+    ...Object.entries(d.register_diagnostics || {}).map(([addr, r]) => {
+      const node = el("div");
+      node.append(
+        el("h4", `${r.title} · ${addr} × ${r.count}`),
+        el("small", `${r.read_at.replace("T", " ")} · ${r.status}`),
+      );
+      if (r.words) node.append(el("p", `Brut: ${hexWords(r.words)}`));
+      if (r.values) {
+        const list = el("dl");
+        for (const [label, value] of Object.entries(r.values))
+          list.append(el("dt", label), el("dd", fmt(value)));
+        node.append(list);
+      }
+      return node;
+    }),
+  );
+}
+
 function renderWeek() {
   const series = $("week-series").selectedOptions[0];
   const { unit, today } = series.dataset;
@@ -309,8 +362,13 @@ function render() {
   $("bms-status").textContent = bms;
   $("bms-status").hidden = !bms;
   $("bms-status").dataset.state = d.bms_link || "unknown";
+  const rawVersion = d.protocol_version_raw;
+  const protocol =
+    rawVersion == null
+      ? "001C necitit"
+      : `001C = ${rawVersion} (0x${hexWords([rawVersion])})${d.protocol_version ? " · V" + d.protocol_version : " · indisponibil"}`;
   $("link").textContent =
-    `USB-B · Modbus RTU${d.fw_app_version ? " · APP " + d.fw_app_version : ""}${d.fw_boot_version ? " · BootApp " + d.fw_boot_version : ""}`;
+    `USB-B · Modbus RTU${d.fw_app_version ? " · APP " + d.fw_app_version : ""}${d.fw_boot_version ? " · BootApp " + d.fw_boot_version : ""}${d.timestamp ? " · Protocol: " + protocol : ""}`;
   $("sample").textContent = d.timestamp
     ? `Telemetrie: ${d.timestamp.slice(0, 19).replace("T", " ")} · Praguri: ${(d.slow_read_at || "necitite").replace("T", " ")}`
     : "Aștept o citire nouă de la invertor.";
@@ -332,7 +390,7 @@ function render() {
   const signature = JSON.stringify(snapshot.menu);
   if (Object.keys(snapshot.menu).length && signature !== menuSignature) {
     menuSignature = signature;
-    const tabs = [...Object.keys(snapshot.menu), "Erori", "Energie", "Setări CSV"];
+    const tabs = [...Object.keys(snapshot.menu), "Erori", "Energie", "Diagnostic protocol", "Setări CSV"];
     $("tabs").replaceChildren();
     for (const name of tabs) {
       const b = el("button", name);
@@ -356,26 +414,53 @@ function render() {
   const history = d.fault_history;
   $("history-summary").textContent = !history
     ? ""
-    : d.fault_count == null
-      ? `Citire incompletă: ${d.fault_history_slots}/${d.fault_history_capacity} poziții lizibile.`
-      : `Înregistrări: ${d.fault_count} · ${d.fault_history_slots} poziții verificate.`;
+    : d.fault_history_capacity == null
+      ? `Prima bancă: ${history.length} înregistrări în ${d.fault_history_slots}/16 poziții lizibile. Capacitate totală necunoscută.`
+      : d.fault_count == null
+        ? `Citire incompletă: ${d.fault_history_slots}/${d.fault_history_capacity} poziții lizibile.`
+        : `Înregistrări: ${d.fault_count} · ${d.fault_history_slots} poziții verificate.`;
   if (history?.length)
     $("history-summary").textContent += d.rtc_year_base
       ? ` Date RTC cu baza aleasă: ${d.rtc_year_base} + YY.`
       : " An calendaristic neconfirmat. YY este octetul citit din fiecare înregistrare, nu anul de pe PC.";
   if (d.fault_clear_held)
     $("history-summary").textContent +=
-      " Invertorul a dat ACK, dar a păstrat aceleași înregistrări. Poți reciti lista; ștergerea nu se repetă cât timp este neschimbată.";
-  $("history").replaceChildren(
-    ...(history?.length
-      ? history.map((r) =>
-          el("li", `${r.time || r.time_raw || `Dată RTC nevalidă (${hexWords(r.rtc_words)})`} — ${r.desc}`),
-        )
-      : [el("li", d.fault_count === 0 ? "Nicio înregistrare." : "Istoricul nu a fost citit integral.")]),
-  );
+      " ACK primit. Ștergerea rămâne suspendată până când o recitire completă arată o listă diferită.";
+  $("history-map").textContent = d.timestamp
+    ? (d.fault_clear_blocked || `Harta de ștergere selectată: V${d.protocol_version}.`) +
+      " Recitirea nu modifică nimic."
+    : "";
+  // Keep the expanded raw snapshot open across unchanged HTTP polls.
+  const historyKey = JSON.stringify([history, d.fault_count]);
+  if (historyKey !== historySignature) {
+    historySignature = historyKey;
+    $("history").replaceChildren(
+      ...(history?.length
+        ? history.map((r) => {
+            const item = el(
+              "li",
+              `${r.time || r.time_raw || `Dată RTC nevalidă (${hexWords(r.rtc_words)})`} — ${r.desc}`,
+            );
+            if (r.snapshot_words?.length) {
+              const details = el("details");
+              details.append(
+                el("summary", `Instantaneu brut · poziția ${r.record + 1}`),
+                el("p", hexWords(r.snapshot_words)),
+              );
+              item.append(details);
+            }
+            return item;
+          })
+        : [el("li", d.fault_count === 0 ? "Nicio înregistrare." : "Istoricul nu a fost citit integral.")]),
+    );
+  }
   $("clear").textContent = snapshot.clearing_history ? "Verific istoricul…" : "Șterge doar istoricul…";
   $("clear").disabled =
-    !snapshot.writable || snapshot.clearing_history || d.fault_clear_held || !(d.fault_count > 0);
+    !snapshot.writable ||
+    snapshot.clearing_history ||
+    d.fault_clear_blocked !== null ||
+    d.fault_clear_held ||
+    !(d.fault_count > 0);
   $("history-read").disabled = !snapshot.can_read_history;
   $("import-index").textContent = fmt(d.neighbor_import_total_kwh, "kWh") + " · estimat";
   $("meter-info").textContent =
@@ -393,6 +478,7 @@ function render() {
       ...list.flatMap(([label, key, unit]) => [el("dt", label), el("dd", fmt(d[key], unit))]),
     );
   if (group === "Energie") renderWeek();
+  if (group === "Diagnostic protocol") renderDiagnostics(d);
   values("counters", [
     ["Sarcină alimentată din rețea", "neighbor_load_kwh", "kWh"],
     ["Încărcare din rețea (estimată)", "neighbor_charge_kwh", "kWh"],

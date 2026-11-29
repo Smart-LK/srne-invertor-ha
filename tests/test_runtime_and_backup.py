@@ -60,7 +60,7 @@ class EnergyTests(unittest.TestCase):
             meter = app.GridImportMeter(folder)
 
             def at(t, ah, load, voltage, mode="interval", **extra):
-                d = PROFILE | {"battery_voltage": voltage, **extra}
+                d = PROFILE | {"protocol_version_raw": 196, "battery_voltage": voltage, **extra}
                 meter.apply(d, lambda: [ah, 0, load, 0], now=t, mode=mode, max_gap=60)
                 return d
 

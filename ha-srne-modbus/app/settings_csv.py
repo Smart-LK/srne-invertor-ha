@@ -35,7 +35,7 @@ EXPLANATIONS = {
     "04": "Pragul de tensiune al acumulatorului pentru trecerea consumatorilor pe rețea în modurile care permit transferul.",
     "09": "Ținta de tensiune a etapei de încărcare boost, pentru întregul pachet.",
     "10": "Durata configurată pentru etapa de încărcare boost.",
-    "11": "Tensiunea țintă a pachetului în etapa de menținere; nu este tensiunea măsurată acum.",
+    "11": "Pragul E009 al pachetului. Menținere la plumb; rolul pe litiu diferă între ediții. Nu este tensiunea măsurată.",
     "12": "Pragul de tensiune pentru oprirea descărcării acumulatorului.",
     "13": "Timpul de așteptare configurat înaintea opririi la descărcare.",
     "14": "Pragul care declanșează avertizarea de subtensiune, distinct de oprire.",

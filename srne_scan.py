@@ -176,13 +176,13 @@ def scan_product_info(ser, addr):
     p("  P00 - PRODUCT INFORMATION AREA (0x000A - 0x004A)")
     p("=" * 65)
 
-    regs, status = read_regs(ser, addr, 0x000A, 6)
+    regs, status = read_regs(ser, addr, 0x000A, 2)
     if status == 'ok':
-        p(f"  [000A] MinorVersion:       {regs[0]}")
+        p(f"  [000A] reserved (raw):       {regs[0]}")
         pt = regs[1]
         p(f"  [000B] ProductType:        {pt} = {PRODUCT_TYPE.get(pt, f'?({pt})')}")
     else:
-        p(f"  [000A-000F] -> {status}")
+        p(f"  [000A-000B] -> {status}")
 
     regs, status = read_regs(ser, addr, 0x0014, 4)
     if status == 'ok':
@@ -193,17 +193,19 @@ def scan_product_info(ser, addr):
     else:
         p(f"  [0014-0017] -> {status}")
 
-    regs, status = read_regs(ser, addr, 0x001A, 8)
+    regs, status = read_regs(ser, addr, 0x001A, 2)
     if status == 'ok':
         p(f"  [001A] RS485 Address:      {regs[0]}")
         p(f"  [001B] Model code:         {regs[1]}")
-        p(f"  [001C] Protocol version:   {regs[2]} = V{regs[2]/100:.2f}")
-        yr = (regs[4] >> 8) + 2000
-        p(f"  [001E] Manufacture date:   {yr}-{regs[4]&0xFF:02d}-{regs[5]>>8:02d} {regs[5]&0xFF:02d}h")
-        area = {0:"Shenzhen", 1:"Dongguan"}.get(regs[6], f"?({regs[6]})")
-        p(f"  [0020] Product area:       {area}")
     else:
-        p(f"  [001A-0020] -> {status}")
+        p(f"  [001A-001B] -> {status}")
+    regs, status = read_regs(ser, addr, 0x001C, 1)
+    if status == 'ok':
+        raw = regs[0]
+        version = "indisponibil" if raw in (0, 0x7FFF, 0xFFFF) else f"V{raw/100:.2f}"
+        p(f"  [001C] Protocol: {raw} (0x{raw:04X}) · {version}")
+    else:
+        p(f"  [001C] -> {status}")
 
     regs, status = read_regs(ser, addr, 0x0021, 20)
     if status == 'ok':
@@ -221,44 +223,39 @@ def scan_product_info(ser, addr):
 def scan_live_dc(ser, addr):
     p()
     p("=" * 65)
-    p("  P01 - LIVE DC DATA (0x0100 - 0x0111)")
+    p("  P01 - LIVE DC DATA (0x0100 - 0x010E)")
     p("=" * 65)
 
-    regs, status = read_regs(ser, addr, 0x0100, 18)
+    regs, status = read_regs(ser, addr, 0x0100, 15)
     if status == 'ok':
         ibat = to_signed16(regs[2])
-        tbat = to_signed16(regs[3])
         cs   = regs[11]
-        p(f"  [0100] SOC:                {regs[0] & 0xFF}%")
+        p(f"  [0100] SOC:                {str(regs[0])+'%' if regs[0]<=100 else f'unavailable ({regs[0]:#06x})'}")
         p(f"  [0101] Vbat:               {regs[1] * 0.1:.1f} V")
-        p(f"  [0102] Ibat (signed):      {ibat * 0.1:.1f} A  "
-          f"({'discharge' if ibat>0 else 'charge' if ibat<0 else 'idle'})")
-        p(f"  [0103] Tbat:               {tbat * 0.1:.1f} C  (raw {regs[3]:#06x})")
-        p(f"  [0104] reserved:           {regs[4]}")
-        p(f"  [0105] reserved:           {regs[5]}")
-        p(f"  [0106] reserved:           {regs[6]}")
+        p(f"  [0102] Ibat (signed):      {ibat * 0.1:.1f} A (direction differs by edition)")
+        p(f"  [0103] temperature word:   {regs[3]:#06x} (encoding depends on edition)")
+        p(f"  [0104] edition-specific raw:           {regs[4]}")
+        p(f"  [0105] edition-specific raw:           {regs[5]}")
+        p(f"  [0106] edition-specific raw:           {regs[6]}")
         p(f"  [0107] Vpv1:               {regs[7] * 0.1:.1f} V")
         p(f"  [0108] Ipv1:               {regs[8] * 0.1:.1f} A")
         p(f"  [0109] Ppv1:               {regs[9]} W")
-        p(f"  [010A] PvTotalPower:        {regs[10]} W")
+        p(f"  [010A] raw (later: total PV W):        {regs[10]}")
         p(f"  [010B] ChargeState:         {cs} = {CHARGE_STATE.get(cs, f'?({cs})')}")
-        p(f"  [010C] reserved:           {regs[12]}")
+        p(f"  [010C] edition-specific raw:           {regs[12]}")
         p(f"  [010D] reserved:           {regs[13]}")
         p(f"  [010E] TotalChgPower:       {regs[14]} W")
-        p(f"  [010F] Vpv2:               {regs[15] * 0.1:.1f} V")
-        p(f"  [0110] Ipv2:               {regs[16] * 0.1:.1f} A")
-        p(f"  [0111] Ppv2:               {regs[17]} W")
     else:
-        p(f"  [0100-0111] -> {status}")
+        p(f"  [0100-010E] -> {status}")
 
 
 def scan_live_ac(ser, addr):
     p()
     p("=" * 65)
-    p("  P02 - LIVE AC DATA (0x0210 - 0x022F)")
+    p("  P02 - LIVE AC DATA (0x0210 - 0x021F)")
     p("=" * 65)
 
-    regs, status = read_regs(ser, addr, 0x0210, 32)
+    regs, status = read_regs(ser, addr, 0x0210, 16)
     if status == 'ok':
         ms = regs[0]
         p(f"  [0210] MachineState:       {ms} = {MACHINE_STATE.get(ms, f'?({ms})')}")
@@ -271,38 +268,25 @@ def scan_live_ac(ser, addr):
         p(f"  [0217] InvCurrA:           {regs[7] * 0.1:.1f} A")
         p(f"  [0218] InvFreq:            {regs[8] * 0.01:.2f} Hz")
         p(f"  [0219] LoadCurrA:          {regs[9] * 0.1:.1f} A")
-        p(f"  [021A] LoadPF:             {to_signed16(regs[10]) * 0.01:.2f}")
+        p(f"  [021A] LoadPF raw:         {regs[10]} (unused in V1.96/V2.04)")
         p(f"  [021B] LoadActivePowerA:   {regs[11]} W")
         p(f"  [021C] LoadApparentPowerA: {regs[12]} VA")
         p(f"  [021D] InvDcVolt:          {to_signed16(regs[13])} mV")
         p(f"  [021E] LineChgCurr:        {regs[14] * 0.1:.1f} A  (AC->bat)")
         p(f"  [021F] LoadRatioA:         {regs[15]}%")
-        p(f"  [0220] Temp DC-DC:         {to_signed16(regs[16]) * 0.1:.1f} C")
-        p(f"  [0221] Temp DC-AC:         {to_signed16(regs[17]) * 0.1:.1f} C")
-        p(f"  [0222] Temp Trafo:         {to_signed16(regs[18]) * 0.1:.1f} C")
-        p(f"  [0223] Temp Ambient:       {to_signed16(regs[19]) * 0.1:.1f} C")
-        p(f"  [0224] PV->bat chg curr:   {regs[20] * 0.1:.1f} A")
-        p(f"  [0225] ParallCurrRms:      {regs[21] * 0.1:.1f} A")
-        p(f"  [0226] InvFaultState:      0x{regs[22]:04X}")
-        p(f"  [0227] ChargeStatus:       {regs[23]}")
-        p(f"  [0228] PBusVolt:           {regs[24] * 0.1:.1f} V")
-        p(f"  [0229] NBusVolt:           {regs[25] * 0.1:.1f} V")
-        p(f"  [022A] GridVoltB:          {regs[26] * 0.1:.1f} V")
-        p(f"  [022B] GridVoltC:          {regs[27] * 0.1:.1f} V")
-        p(f"  [022C] InvVoltB:           {regs[28] * 0.1:.1f} V")
-        p(f"  [022D] InvVoltC:           {regs[29] * 0.1:.1f} V")
-        p(f"  [022E] InvCurrB:           {regs[30] * 0.1:.1f} A")
-        p(f"  [022F] InvCurrC:           {regs[31] * 0.1:.1f} A")
     else:
-        p(f"  [0210-022F] -> {status}")
+        p(f"  [0210-021F] -> {status}")
 
 
 def scan_live_rtc(ser, addr):
     p()
-    p("  RTC (0x020C-0x020E - older firmware variant):")
-    regs, status = read_regs(ser, addr, 0x020C, 3)
+    p("  RTC and heatsinks (HF iPower frame, 0204 x 31):")
+    regs, status = read_regs(ser, addr, 0x0204, 31)
     if status == 'ok':
-        r0, r1, r2 = regs
+        for index, raw in enumerate(regs[28:31]):
+            value = f"{to_signed16(raw) / 10:.1f} C" if raw != 0x7FFF and not all(w in (0x7FFF, 0xFFFF) for w in regs[28:31]) else "unavailable"
+            p(f"  [{0x0220 + index:04X}] Temperature: {value}")
+        r0, r1, r2 = regs[8:11]
         p(f"  [020C-020E] RTC: YY brut {r0 >> 8} · {r1 >> 8:02}.{r0 & 255:02}. "
           f"{r1 & 255:02}:{r2 >> 8:02}:{r2 & 255:02} · {r0:04X}/{r1:04X}/{r2:04X}")
     else:
@@ -330,13 +314,13 @@ def scan_stats_today(ser, addr):
 
     regs, status = read_regs(ser, addr, 0xF02C, 8)
     if status == 'ok':
-        p(f"  [F02C] PV->Grid azi:       {regs[0] * 0.1:.1f} kWh")
+        p(f"  [F02C] raw:                {regs[0]} (V1.7: reserved; V1.96: export today, 0.1 kWh)")
         p(f"  [F02D] Bat chg azi:        {regs[1]} Ah  *** BAT CHG TODAY ***")
         p(f"  [F02E] Bat dischg azi:     {regs[2]} Ah  *** BAT DCHG TODAY ***")
         p(f"  [F02F] PV azi:             {regs[3] * 0.1:.1f} kWh  *** PV TODAY ***")
         p(f"  [F030] Consum azi:         {regs[4] * 0.1:.1f} kWh  *** LOAD TODAY ***")
         p(f"  [F031] Zile operare:       {regs[5]} zile")
-        p(f"  [F032-F033] Grid->grid tot:{u32(regs[6], regs[7]) * 0.1:.1f} kWh (32-bit)")
+        p(f"  [F032/F033] raw:           {regs[6]} / {regs[7]} (V1.7: two battery event counts; V1.96: export u32, 0.1 kWh)")
     else:
         p(f"  [F02C-F033] -> {status}")
 
@@ -359,12 +343,12 @@ def scan_stats_today(ser, addr):
         p(f"  [F03F] Grid work azi:      {regs[3]} min")
         p(f"  [F040-F042] PowerOnTime:   raw {regs[4]:#06x} {regs[5]:#06x} {regs[6]:#06x}")
         p(f"  [F043-F045] LastEquaChg:   raw {regs[7]:#06x} {regs[8]:#06x} {regs[9]:#06x}")
-        p(f"  [F046-F047] Grid chg tot:  {u32(regs[10], regs[11])} Ah")
+        p(f"  [F046-F047] Grid chg raw:  {u32(regs[10], regs[11])} (V1.7 July 4: 0.1 kWh; later correction / V1.96: Ah)")
         p(f"  [F048-F049] Load/grid tot: {u32(regs[12], regs[13]) * 0.1:.1f} kWh")
         p(f"  [F04A] Inv work total:     {regs[14]} h")
         p(f"  [F04B] Grid work total:    {regs[15]} h")
-        p(f"  [F04C] Grid chg kWh azi:   {regs[16]}")
-        p(f"  [F04D] reserved:           {regs[17]}")
+        p(f"  [F04C] raw:                {regs[16]} (V1.7: reserved; V1.96: mains charge today)")
+        p(f"  [F04D] raw (edition-specific):           {regs[17]}")
     else:
         p(f"  [F03C-F04D] -> {status}")
 
@@ -404,10 +388,10 @@ def scan_battery_settings(ser, addr):
     if status == 'ok':
         bat_v    = regs[3]
         bat_type = regs[4]
-        v_factor = bat_v / 12.0 if bat_v > 0 else 1.0
+        v_factor = bat_v / 12.0 if bat_v in (12, 24, 36, 48) else None
         p(f"  [E000] Reserved:            {regs[0]}")
         p(f"  [E001] PV max chg curr:     {regs[1]*0.1:.1f} A")
-        p(f"  [E002] Bat nominal cap:     {regs[2]} Ah")
+        p(f"  [E002] nominal capacity word (grey in inverter table): {regs[2]}")
         p(f"  [E003] Bat nominal volt:    {bat_v} V")
         p(f"  [E004] Bat type:            {bat_type} = {BATTERY_TYPE.get(bat_type, f'?({bat_type})')}")
         vnames = [
@@ -419,15 +403,14 @@ def scan_battery_settings(ser, addr):
         for i, name in enumerate(vnames):
             raw = regs[5+i]
             v12 = raw * 0.1
-            va  = v12 * v_factor
-            p(f"  [E{5+i:03X}] {name:22s}: {raw:3d} -> {v12:.1f}V(12V) = {va:.1f}V({bat_v}V)")
-        p(f"  [E00F] Dischg stop SOC:     {regs[15]}%")
+            scaled = f"{v12 * v_factor:.1f} V ({bat_v} V pack)" if v_factor and raw not in (0, 0x7FFF, 0xFFFF) else "unavailable"
+            p(f"  [E{5+i:03X}] {name:22s}: {raw} raw -> {scaled}")
+        p(f"  [E00F] SOC raw:             {regs[15]:#06x}")
         p(f"  [E010] OverDischg delay:    {regs[16]} s")
         p(f"  [E011] ConstChg time:       {regs[17]} min")
         p(f"  [E012] ImprovChg time:      {regs[18]} min  (Boost charge duration)")
         p(f"  [E013] ConstChg gap:        {regs[19]} days")
-        p(f"  [E014] Temp comp coeff:     {regs[20]} mV/C/2")
-        p(f"  [E015] Chg max temp:        {regs[21]} C")
+        p(f"  [E014/E015] invalid for inverter; raw: {regs[20:22]}")
     else:
         p(f"  [E000-E015] -> {status}")
 
@@ -473,7 +456,9 @@ def scan_fault_records(ser, addr):
     if status == 'ok':
         fault_code = regs[0]
         if fault_code == 0:
-            p("  [F800] No fault records (fault code = 0)")
+            p("  [F800] First record empty (not a scan of all records)")
+        elif fault_code in (0xFFFF, 0x7FFF):
+            p(f"  [F800] First record unavailable: 0x{fault_code:04X}")
         else:
             p(f"  [F800] Fault code: {fault_code}")
             p(f"  Data: {[f'{v:#06x}' for v in regs[1:16]]}")

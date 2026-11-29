@@ -19,6 +19,12 @@ configuration:
   rtc_year_mode:
     name: Inverter clock year (LCD 39 and history)
     description: The default unconfirmed mode shows raw YY without a calendar year and blocks clock sync. Choose a base only after comparing the raw year with LCD 39. Changing this option does not write to the inverter.
+  fault_history_clear_map:
+    name: Fault history erase map
+    description: Disabled by default. Reading is independent. Erasing requires an explicit map, a matching fresh revision at 001C, and a temporary R/W window. Do not choose a map to probe the inverter.
+  read_extended_diagnostics:
+    name: Extended register diagnostics
+    description: Optional on the identified HF profile. Reads at most one additional FC03 block per poll in read mode. Timestamped raw observations only; does not enable schedules, change the battery, or update energy meters.
   allow_service_commands:
     name: Allow service commands
     description: Additional opt-in for power, energy counter reset and lead-acid equalization. Not required to clear fault history.
