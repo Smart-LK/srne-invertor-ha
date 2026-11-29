@@ -7,18 +7,18 @@ Conform: MODBUS Protocol for Energy Storage Inverter v1.96 (Jan 2024)
 Testeaza TOATE sectiunile din protocol si raporteaza ce exista pe hardware.
 Log complet: srne_scan_v2.log langa script.
 
-Rulare:
+Rulare standalone, doar cu add-on-ul oprit. PORT = calea verificată a USB-B de pe invertor:
   pip install pyserial
-  python3 srne_scan_v2.py /dev/ttyUSB1               # toate sectiunile
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p00    # P00 product info
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p01    # P01 DC data
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p02    # P02 AC inverter data
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p03    # P03 device control
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p05    # P05 battery settings
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p07    # P07 inverter user settings
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p08    # P08 grid connection
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p09    # P09 power statistics
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p10    # P10 fault records (32x)
+  python3 srne_scan_v2.py "$PORT"               # toate sectiunile
+  python3 srne_scan_v2.py "$PORT" --area p00    # P00 product info
+  python3 srne_scan_v2.py "$PORT" --area p01    # P01 DC data
+  python3 srne_scan_v2.py "$PORT" --area p02    # P02 AC inverter data
+  python3 srne_scan_v2.py "$PORT" --area p03    # P03 device control
+  python3 srne_scan_v2.py "$PORT" --area p05    # P05 battery settings
+  python3 srne_scan_v2.py "$PORT" --area p07    # P07 inverter user settings
+  python3 srne_scan_v2.py "$PORT" --area p08    # P08 grid connection
+  python3 srne_scan_v2.py "$PORT" --area p09    # P09 power statistics
+  python3 srne_scan_v2.py "$PORT" --area p10    # P10 fault records (32x)
 
 Autor: Smart-LK / Claude Sonnet, mai 2026
 """
@@ -103,17 +103,14 @@ BATTERY_TYPE = {0:"User define",1:"SLD",2:"FLD",3:"GEL",
     7:"LiFePO4 x7",8:"LiFePO4 x8",9:"LiFePO4 x9",
     10:"Ternary x7",11:"Ternary x8",12:"Ternary x13",13:"Ternary x14"}
 CHARGE_STATE = {0:"Off",1:"Quick charge",2:"Const voltage",4:"Float",6:"Li activate",8:"Full"}
-MACHINE_STATE = {0:"Init",1:"Standby",2:"AC power",3:"Inverter",4:"AC power",5:"Inverter",
+MACHINE_STATE = {0:"Power-on delay",1:"Standby",2:"Initialization",3:"Soft start",4:"AC power",5:"Inverter",
     6:"Inv->AC",7:"AC->Inv",8:"Bat activate",9:"Manual shutdown",10:"Fault"}
-OUTPUT_PRIORITY = {0:"Solar",1:"Line",2:"SBU",3:"Solar only/Off-grid"}
+OUTPUT_PRIORITY = {0:"Solar",1:"Line",2:"SBU",}
 CHG_SOURCE = {0:"PV prio (AC backup)",1:"AC prio (PV backup)",2:"Hybrid (PV prio)",3:"PV only"}
 PRODUCT_TYPE = {0:"Domestic ctrl",1:"Street light",3:"Grid-connected",4:"All-in-one solar",5:"Off-grid"}
-FAULT_CODES = {1:"Bat overvoltage",2:"Bat undervoltage",3:"Bat discharge overcurrent",
-    4:"Load short",5:"Bat overtemp",6:"Bat undertemp",7:"Inv overvoltage",8:"Inv undervoltage",
-    9:"Inv overcurrent",10:"Bus overvoltage",11:"Bus undervoltage",12:"Inv overload",
-    13:"Fan fault",14:"PV overvoltage",15:"PV overcurrent",16:"Bat reverse",
-    17:"Bat temp sensor",18:"Inv output short",19:"Grid overvolt",20:"Grid undervolt",
-    21:"Grid overfreq",22:"Grid underfreq",23:"Output inconsistency",24:"Output imbalance"}
+# Same fault text as the running add-on (panel.py needs only stdlib).
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "ha-srne-modbus", "app"))
+from panel import FAULTS as FAULT_CODES
 
 def scan_p00(ser, addr):
     p(); p("="*65); p("  P00 - PRODUCT INFORMATION (0x000A-0x0048)"); p("="*65)
@@ -244,7 +241,7 @@ def scan_p05(ser, addr):
     if s=="ok":
         bat_v=r[3]; vf=bat_v/12.0 if bat_v>0 else 2.0
         p(f"  [E000] Reserved:           {r[0]}")
-        p(f"  [E001] PvChgCurrMax:       {r[1]} A")
+        p(f"  [E001] PvChgCurrMax:       {r[1]*0.1:.1f} A")
         p(f"  [E002] BatNomCap:          {r[2]} Ah")
         p(f"  [E003] BatNomVolt:         {bat_v} V")
         p(f"  [E004] BatType:            {r[4]} = {BATTERY_TYPE.get(r[4],f'?({r[4]})')}")
@@ -506,7 +503,7 @@ AREAS['all']=[scan_p00,scan_p01,scan_p02,scan_p03,scan_p05,scan_p07,scan_p08,sca
 def main():
     setup_logger()
     parser=argparse.ArgumentParser(description="SRNE Full Scanner v2.0 - Protocol v1.96")
-    parser.add_argument("port",nargs="?",default="/dev/ttyUSB1")
+    parser.add_argument("port", help="calea portului serial al invertorului")
     parser.add_argument("--addr",type=lambda x:int(x,0),default=1)
     parser.add_argument("--baud",type=int,default=9600)
     parser.add_argument("--area",choices=list(AREAS.keys()),default="all")
@@ -519,7 +516,7 @@ def main():
     p("="*65)
     p(f"  Port: {args.port} | Baud: {args.baud} | Addr: {args.addr} | Area: {args.area}")
     try:
-        ser=serial.Serial(args.port,args.baud,bytesize=8,parity=serial.PARITY_NONE,stopbits=1,timeout=0.1)
+        ser=serial.Serial(args.port,args.baud,bytesize=8,parity=serial.PARITY_NONE,stopbits=1,timeout=0.1,exclusive=True)
         p(f"  Port OK: {args.port}")
     except serial.SerialException as e:
         p(f"  FAIL: {e}"); sys.exit(1)

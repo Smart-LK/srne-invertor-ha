@@ -1,0 +1,21 @@
+{
+  "model": "Easun SMX/ISI Max II 3.6 kW, SRNE HF2450S80H APP V6.64",
+  "fc03_blocks": {
+    "dc": [256, 15],
+    "ac": [528, 16],
+    "rtc_temperatures": [516, 31],
+    "active_fault_codes": [516, 4],
+    "daily": [61484, 8],
+    "totals": [61492, 8],
+    "work_today": [61500, 6],
+    "history": [61440, 28],
+    "load_history": [61468, 11],
+    "work_total": [61514, 2],
+    "battery_model": [57344, 5],
+    "battery_voltages": [57349, 10],
+    "battery_timers": [57359, 16],
+    "inverter_output": [57856, 10],
+    "inverter_charging": [57866, 10],
+    "inverter_bms": [57876, 8]
+  }
+}

@@ -1,0 +1,42 @@
+configuration:
+  serial_port:
+    name: Cale USB invertor
+    description: Calea reală /dev/serial/by-id/ sau by-path pentru adaptoare identice. Nu selecta portul BMS.
+  baud_rate:
+    name: Viteză Modbus
+    description: 9600 pentru portul USB-B al HF2450S80H (8N1).
+  modbus_address:
+    name: Adresă slave Modbus
+  read_only:
+    name: Doar citire
+    description: Blochează toate scrierile, inclusiv comenzile MQTT și sincronizarea RTC. Lasă activ la diagnosticare.
+  allow_service_commands:
+    name: Permite comenzi de service
+    description: Acord suplimentar pentru pornire/oprire, ștergerea statisticilor și egalizare la plumb. Nu este necesar pentru ștergerea istoricului erorilor.
+  write_limit_total_a:
+    name: Plafon al instalației pentru scrieri la meniul 07 (A)
+    description: Zero blochează scrierea. Completează numai după verificarea limitelor pe LCD, ale bateriei și ale invertorului.
+  write_limit_ac_a:
+    name: Plafon al instalației pentru scrieri la meniul 28 (A)
+    description: Zero blochează scrierea. Limitează ce poți comanda din HA, nu schimbă singur curentul setat.
+  write_limit_pv_a:
+    name: Plafon al instalației pentru scrieri la meniul PV 36 (A)
+    description: Zero blochează scrierea. Verifică întâi limitele de pe LCD.
+  poll_interval:
+    name: Interval telemetrie (secunde)
+  slow_poll_interval:
+    name: Interval setări și istoric (secunde)
+  mqtt_host:
+    name: Gazdă broker MQTT
+  mqtt_port:
+    name: Port broker MQTT
+  mqtt_user:
+    name: Utilizator MQTT
+  mqtt_password:
+    name: Parolă MQTT
+  mqtt_topic_prefix:
+    name: Prefix MQTT pentru stări și comenzi
+  ha_discovery_prefix:
+    name: Prefix MQTT Discovery Home Assistant
+  log_level:
+    name: Nivel jurnal

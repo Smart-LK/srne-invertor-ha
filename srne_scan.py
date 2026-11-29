@@ -8,14 +8,14 @@ Conform: MODBUS Protocol for Energy Storage Inverter v1.96 (2024)
 Testeaza toate blocurile de registri definite in protocol si raporteaza
 ce exista si ce returneaza exception pe hardware-ul conectat.
 
-Rulare:
+Rulare standalone, doar cu add-on-ul oprit. PORT = calea verificată a USB-B de pe invertor:
   pip install pyserial
-  python3 srne_scan.py /dev/ttyUSB1
-  python3 srne_scan.py /dev/ttyUSB1 --area all
-  python3 srne_scan.py /dev/ttyUSB1 --area product
-  python3 srne_scan.py /dev/ttyUSB1 --area live
-  python3 srne_scan.py /dev/ttyUSB1 --area stats
-  python3 srne_scan.py /dev/ttyUSB1 --area settings
+  python3 srne_scan.py "$PORT"
+  python3 srne_scan.py "$PORT" --area all
+  python3 srne_scan.py "$PORT" --area product
+  python3 srne_scan.py "$PORT" --area live
+  python3 srne_scan.py "$PORT" --area stats
+  python3 srne_scan.py "$PORT" --area settings
 
 Log salvat: srne_scan.log (langa script)
 
@@ -150,12 +150,12 @@ CHARGE_STATE = {
     4:"Float", 6:"Li activate", 8:"Full",
 }
 MACHINE_STATE = {
-    0:"Init", 1:"Standby", 2:"AC power operation", 3:"Inverter operation",
+    0:"Power-on delay", 1:"Standby", 2:"Initialization", 3:"Soft start",
     4:"AC power", 5:"Inverter", 6:"Inv->AC", 7:"AC->Inv",
     8:"Bat activate", 9:"Manual shutdown", 10:"Fault",
 }
 OUTPUT_PRIORITY = {
-    0:"Solar first", 1:"Grid first", 2:"SBU", 3:"Solar only / Off-grid",
+    0:"Solar first", 1:"Grid first", 2:"SBU",
 }
 PRODUCT_TYPE = {
     0:"Domestic controller", 1:"Street light controller",
@@ -408,7 +408,7 @@ def scan_battery_settings(ser, addr):
         bat_type = regs[4]
         v_factor = bat_v / 12.0 if bat_v > 0 else 1.0
         p(f"  [E000] Reserved:            {regs[0]}")
-        p(f"  [E001] PV max chg curr:     {regs[1]} A")
+        p(f"  [E001] PV max chg curr:     {regs[1]*0.1:.1f} A")
         p(f"  [E002] Bat nominal cap:     {regs[2]} Ah")
         p(f"  [E003] Bat nominal volt:    {bat_v} V")
         p(f"  [E004] Bat type:            {bat_type} = {BATTERY_TYPE.get(bat_type, f'?({bat_type})')}")
@@ -440,45 +440,16 @@ def scan_inverter_settings(ser, addr):
     p("  P07 - INVERTER USER SETTINGS (0xE200 - 0xE222)")
     p("=" * 65)
 
-    regs, status = read_regs(ser, addr, 0xE200, 22)
-    if status == 'ok':
-        pm = regs[1]
-        op = regs[4]
-        p(f"  [E200] RS485 addr:          {regs[0]}")
-        p(f"  [E201] Parallel mode:       {pm} = {PARALLEL_MODE.get(pm, f'?({pm})')}")
-        p(f"  [E202] Password:            {'(set)' if regs[2] > 0 else '(none)'}")
-        p(f"  [E204] Output priority:     {op} = {OUTPUT_PRIORITY.get(op, f'?({op})')}  *** OUTPUT PRIORITY ***")
-        p(f"  [E205] Grid input volt:     {regs[5] * 0.1:.1f} V")
-        p(f"  [E206] Grid output volt:    {regs[6] * 0.1:.1f} V")
-        p(f"  [E207] Grid freq set:       {regs[7] * 0.01:.2f} Hz")
-        p(f"  [E208] Inv volt set:        {regs[8] * 0.1:.1f} V")
-        p(f"  [E209] Inv freq set:        {regs[9] * 0.01:.2f} Hz")
-        p(f"  [E20A] OutVolt range:       {regs[10]}")
-        p(f"  [E20B] OutFreq range:       {regs[11]}")
-        p(f"  [E20C] Max chg curr:        {regs[12]} A")
-        p(f"  [E20D] Max line curr:       {regs[13]} A")
-        p(f"  [E20E] Bat low volt:        {regs[14] * 0.1:.1f} V")
-        p(f"  [E20F] Bat high volt:       {regs[15] * 0.1:.1f} V  (raw={regs[15]})")
-        p(f"  [E210] Bat back volt:       {regs[16] * 0.1:.1f} V")
-        p(f"  [E211] Fault shutdown:      {regs[17]}")
-        p(f"  [E212] Grid chg enable:     {regs[18]}")
-        p(f"  [E213] Aux power:           {regs[19]}")
-        p(f"  [E214] Chg time setting:    {regs[20]}")
-        p(f"  [E215] Dischg time setting: {regs[21]}")
-    else:
-        p(f"  [E200-E215] -> {status}")
-
-    regs, status = read_regs(ser, addr, 0xE21B, 8)
-    if status == 'ok':
-        p(f"  [E21B] BMS protocol:        {regs[0]}")
-        p(f"  [E21C] Max line curr:       {regs[1] * 0.1:.1f} A")
-        p(f"  [E21D] Max line power:      {regs[2]}")
-        p(f"  [E21E] Output phase set:    {regs[3]}")
-        p(f"  [E21F] Gen work mode:       {regs[4]}")
-        p(f"  [E220] Gen chg max curr:    {regs[5] * 0.1:.1f} A")
-        p(f"  [E221] Gen rated power:     {regs[6]}")
-    else:
-        p(f"  [E21B-E221] -> {status}")
+    # The old generic P07 labels conflict with this firmware (e.g. E20F is
+    # the charging source, not a voltage). Read only the profile blocks.
+    for start, count in ((0xE200, 10), (0xE20A, 10), (0xE214, 8)):
+        regs, status = read_regs(ser, addr, start, count)
+        if status != "ok":
+            p(f"  [0x{start:04X}] {status}")
+            continue
+        for i, value in enumerate(regs, start):
+            if i not in (0xE202, 0xE203):
+                p(f"  [{i:04X}] raw: {value}")
 
 
 def scan_energy_storage_factory(ser, addr):
@@ -528,7 +499,7 @@ AREAS['all'] = (AREAS['product'] + AREAS['live'] +
 def main():
     setup_logger()
     parser = argparse.ArgumentParser(description="SRNE Full Register Scanner v1.0")
-    parser.add_argument("port",   nargs="?", default="/dev/ttyUSB1")
+    parser.add_argument("port", help="calea portului serial al invertorului")
     parser.add_argument("--addr", type=lambda x: int(x, 0), default=1)
     parser.add_argument("--baud", type=int, default=9600)
     parser.add_argument("--area", choices=list(AREAS.keys()), default="all")
@@ -545,7 +516,7 @@ def main():
 
     try:
         ser = serial.Serial(args.port, args.baud, bytesize=8,
-                            parity=serial.PARITY_NONE, stopbits=1, timeout=0.1)
+                            parity=serial.PARITY_NONE, stopbits=1, timeout=0.1, exclusive=True)
         p(f"  Port OK: {args.port}")
     except serial.SerialException as e:
         p(f"  FAIL: {e}")
