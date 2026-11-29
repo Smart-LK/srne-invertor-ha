@@ -80,5 +80,5 @@ class PanelSession:
             if not isinstance(number, str) or number not in changes:
                 raise ValueError("Rândul nu este aplicabil sau a fost deja trimis.")
             change = changes[number]
-            bridge.submit_panel(change.command, change.payload, lease, expected=change.expected)
+            bridge.submit_import(change, lease)
             del changes[number]  # only consume after successful queue admission

@@ -11,31 +11,32 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
-from panel import CURRENT_LIMITS, MODEL, READOUTS, SETTINGS, supported_profile
+from lcd_parameters import CSV_LCD_NUMBERS, LCD_BY_NUMBER
+from panel import CURRENT_LIMITS, MODEL, RTC_TITLE, SETTINGS, lcd_name, supported_profile
 
 HEADER = ["Meniu LCD", "Nume meniu", "Valoare actuală din invertor", "Explicația valorii", "Opțiuni posibile"]
 META_DATE = "Data exportului"
 MAX_BYTES = 48 * 1024
 ENUMS = {s.number: s for s in SETTINGS}
 LIMITS = {s.number: s for s in CURRENT_LIMITS}
-NUMBERS = sorted(ENUMS.keys() | LIMITS.keys() | READOUTS.keys())
+NUMBERS = sorted(ENUMS.keys() | LIMITS.keys() | LCD_BY_NUMBER.keys() | {"39"})
 
 
 MEANINGS = {
     "SOL": "Energia solară alimentează consumatorii cu prioritate; rețeaua este rezervă.",
     "UTI": "Consumatorii sunt alimentați prioritar din rețea.",
-    "SBU": "Consumatorii folosesc solarul și bateria înainte de transferul la rețea.",
+    "SBU": "Ordinea surselor: panouri, acumulator, rețea.",
     "CSO": "Prioritate la încărcare din panouri, rețea în rezervă.",
     "CUB": "Prioritate la încărcare din rețea, panouri în rezervă.",
     "SNU": "Încărcare din panouri și rețea, când modul de lucru permite.",
-    "OSO": "Bateria se încarcă numai din panouri, nu din rețea.",
+    "OSO": "Acumulatorul se încarcă numai din panouri, nu din rețea.",
 }
 EXPLANATIONS = {
-    "04": "Pragul de tensiune al bateriei pentru trecerea consumatorilor pe rețea în modurile care permit transferul.",
+    "04": "Pragul de tensiune al acumulatorului pentru trecerea consumatorilor pe rețea în modurile care permit transferul.",
     "09": "Ținta de tensiune a etapei de încărcare boost, pentru întregul pachet.",
     "10": "Durata configurată pentru etapa de încărcare boost.",
     "11": "Tensiunea țintă a pachetului în etapa de menținere; nu este tensiunea măsurată acum.",
-    "12": "Pragul de tensiune pentru oprirea descărcării bateriei.",
+    "12": "Pragul de tensiune pentru oprirea descărcării acumulatorului.",
     "13": "Timpul de așteptare configurat înaintea opririi la descărcare.",
     "14": "Pragul care declanșează avertizarea de subtensiune, distinct de oprire.",
     "15": "Limita inferioară de protecție la descărcare a pachetului.",
@@ -48,14 +49,9 @@ EXPLANATIONS = {
     "39": "Data și ora citite din ceasul invertorului.",
 }
 LIMIT_MEANINGS = {
-    "07": "Curentul maxim de încărcare a bateriei din toate sursele, în amperi.",
-    "28": "Limita de încărcare a bateriei din AC, în amperi pe partea bateriei, nu pe cablul de 230 V.",
-    "36": "Limita de încărcare a bateriei din panouri, în amperi, nu curentul stringului PV.",
-}
-READOUT_OPTIONS = {
-    "08": "Coduri LCD documentate: USE | SLd | FLd | GEL | LF07/LF08/LF09 (după model)",
-    "16": "DIS | ENA",
-    "39": "Dată și oră RTC; sincronizarea se solicită separat, nu din CSV",
+    "07": "Curentul maxim de încărcare a acumulatorului din toate sursele, în amperi.",
+    "28": "Limita de încărcare a acumulatorului din AC, în amperi pe partea acumulatorului, nu pe cablul de 230 V.",
+    "36": "Limita de încărcare a acumulatorului din panouri, în amperi, nu curentul stringului PV.",
 }
 
 
@@ -97,22 +93,29 @@ def fields(nr, data, cfg):
         options = (
             (" | ".join(str(i) for i in range(5, cap + 1, 5)) + " A")
             if cap >= 5
-            else "Scriere blocată: plafon 0–4 A"
+            else "blocat (plafon sub 5 A)"
         )
         return [
             nr,
             s.title,
             "" if value is None else f"{value:g}",
             "Necitit" if value is None else LIMIT_MEANINGS[nr],
-            f"Limita LCD depinde de instalație. În panou: {options}",
+            f"Manual: 0–{cap or 80} A, pas 1 A; CSV: {options}",
         ]
-    name, key, unit = READOUTS[nr]
+    setting = LCD_BY_NUMBER.get(nr)
+    name, key, unit = (setting.title, setting.field, setting.unit) if setting else (RTC_TITLE, "rtc_datetime", "")
     value = data.get(key)
-    options = READOUT_OPTIONS.get(nr, f"Valoare în {unit}; intervalul admis depinde de profilul LCD")
-    options += "; numai afișare, nu se importă"
+    if setting and setting.options:
+        options = " | ".join(setting.options.values())
+    elif setting:
+        options = f"{setting.minimum:g}–{setting.request_max(data.get('bat_type_code')):g} {unit}, pas {setting.step:g}"
+    else:
+        options = "Dată și oră RTC"
+    if nr not in CSV_LCD_NUMBERS:
+        options += "; numai manual, nu prin CSV"
     if value is None:
         return [nr, name, "", "Necitit", options]
-    if nr in ("08", "16") and " (" in str(value) and value.endswith(")"):
+    if nr in ("08", "16", "32") and " (" in str(value) and value.endswith(")"):
         desc, token = label_parts(value)
         return [nr, name, token, desc, options]
     desc = EXPLANATIONS.get(nr, name)
@@ -135,6 +138,7 @@ class Change:
     command: str
     payload: str
     expected: int  # raw word actually observed when the preview was made
+    chemistry: int | None = None
 
 
 def preview_csv(text, data, cfg):
@@ -169,16 +173,26 @@ def preview_csv(text, data, cfg):
     rows, changes = [], {}
     for nr, desired in requested.items():
         _, title, actual, _, _ = fields(nr, data, cfg)
-        row = {"number": nr, "name": title, "current": actual, "desired": desired, "ready": False}
-        if nr in READOUTS:
-            status = "Numai afișare"
-        elif nr in data.get("panel_unknown", {}) or not desired or not actual:
+        row = {"number": nr, "name": lcd_name(nr, title), "current": actual, "desired": desired, "ready": False}
+        chemistry = None
+        if nr in data.get("panel_unknown", {}) or not desired or not actual:
             status = "Valoare lipsă/nesuportată; omis"
         elif desired == actual:
             status = "Identic"
+        elif nr == "39" or (nr in LCD_BY_NUMBER and nr not in CSV_LCD_NUMBERS):
+            status = "Numai manual"
         else:
             try:
-                if s := ENUMS.get(nr):
+                if nr in CSV_LCD_NUMBERS:
+                    s = LCD_BY_NUMBER[nr]
+                    payload = desired.replace(",", ".")
+                    raw = s.decode(payload)
+                    if s.needs_pack:
+                        chemistry = data.get("bat_type_code")
+                    if s.profile_error(data.get("bat_nominal_volt_v"), chemistry, raw):
+                        raise ValueError("Profil incompatibil")
+                    expected = s.observed_word(data.get(s.field))
+                elif s := ENUMS.get(nr):
                     by_token = {label_parts(v)[1]: (raw, v) for raw, v in s.options.items()}
                     # A spreadsheet may save the numeric LCD token 50.0 as 50 or 50,0.
                     token = desired
@@ -194,7 +208,7 @@ def preview_csv(text, data, cfg):
                     expected = int(Decimal(actual) * 10)
                     raw = s.decode_command(payload, cfg)  # local ceiling and 5 A step, never the CSV's limits
                 if raw != expected:
-                    changes[nr] = Change(s.command, payload, expected)
+                    changes[nr] = Change(s.command, payload, expected, chemistry)
                     row["ready"] = True
                 status = "Modificare propusă" if row["ready"] else "Identic"
             except (KeyError, ValueError, InvalidOperation):

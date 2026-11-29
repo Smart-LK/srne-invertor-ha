@@ -223,6 +223,8 @@ dl {
   gap: 7px;
 }
 dd {
+  margin: 0;
+  overflow-wrap: anywhere;
   font-weight: 600;
 }
 footer {
@@ -343,8 +345,8 @@ footer {
 .backup[data-state="absent"] strong {
   color: var(--hot);
 }
-.backup small {
-  display: block;
+.backup {
+  font-variant-numeric: tabular-nums;
 }
 #lock-mode {
   margin-top: 6px;

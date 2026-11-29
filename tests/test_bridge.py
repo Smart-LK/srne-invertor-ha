@@ -109,7 +109,7 @@ class BridgeTests(unittest.TestCase):
         self.enterContext(patch.object(srne, "read_fast", side_effect=[sample.copy(), sample.copy(), None]))
         info = self.enterContext(patch.object(srne, "read_product_info", side_effect=[{}, PROFILE]))
         self.enterContext(patch.object(srne, "read_panel", return_value={}))
-        self.enterContext(patch.object(srne, "read_slow", return_value={"bat_nominal_volt_v": 24}))
+        self.enterContext(patch.object(srne, "read_slow", return_value={}))
         self.enterContext(patch.object(srne.time, "sleep"))
         self.enterContext(patch.object(self.bridge, "wait_command", return_value=None))
         with self.assertRaises(srne.serial.SerialException):

@@ -1,12 +1,13 @@
 """Read the two BMS menu settings and interpret them with the *live* LCD codes."""
 
+from lcd_parameters import BUS_OPTIONS
 from panel import complete_faults
 
 LABELS = {
-    "configured": ("SOC baterie (BMS prin invertor)", "Tensiune baterie (BMS prin invertor)"),
-    "open": ("SOC baterie (estimat de invertor)", "Tensiune baterie (invertor)"),
-    "lost": ("SOC baterie (legătură BMS pierdută)", "Tensiune baterie"),
-    "unknown": ("SOC baterie", "Tensiune baterie"),
+    "configured": ("SOC acumulator (BMS prin invertor)", "Tensiune acumulator (BMS prin invertor)"),
+    "open": ("SOC acumulator (estimat de invertor)", "Tensiune acumulator (invertor)"),
+    "lost": ("SOC acumulator (legătură BMS pierdută)", "Tensiune acumulator"),
+    "unknown": ("SOC acumulator", "Tensiune acumulator"),
 }
 BUS = {0: "Dezactivat", 1: "RS485", 2: "CAN"}  # E215, LCD 32
 # E21B, LCD 33. Only name corroborated options; keep other valid codes numeric.
@@ -52,7 +53,7 @@ def provenance(mode, protocol, faults):
         "battery_voltage_label": LABELS[key][1],
     }
     if bus:
-        result["bms_interface_code"] = mode
+        result.update(bms_interface_code=mode, lcd_bms_bus=BUS_OPTIONS[mode])
     if valid_protocol:
         result.update(bms_protocol=protocol, bms_protocol_name=protocol_name)
     if info:

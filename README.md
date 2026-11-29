@@ -10,17 +10,16 @@ HAOS pe Dell Wyse (master) ── USB-A ↔ USB-B ── invertor (slave Modbus)
                                           JBD UP16S015-K
 ```
 
-> ⚠️ **Portul RS485 WiFi / SmartESS al invertorului rămâne GOL.** Nu pune un al doilea master pe magistrala de monitorizare. Lasă legătura funcțională invertor ↔ JBD pe **SRNE**; Pylontech nu funcționează în configurația testată. Add-on-ul nu schimbă protocolul BMS.
+> ⚠️ **Portul RS485 WiFi / SmartESS al invertorului rămâne GOL.** Nu pune un al doilea master pe magistrala de monitorizare. Lasă legătura funcțională invertor ↔ JBD pe **SRNE**; Pylontech nu funcționează în configurația testată. Citirea și editarea pragurilor nu schimbă protocolul BMS.
 
-## Panou invertor · 3.4.1
+## Panou invertor · 3.5.0
 
-**Deschide interfața web** pe pagina add-on-ului. Meniurile sunt grupate în **AC**, **Panouri**, **Baterie** și **Protecții**; ai separat **Erori**, **Energie** și **Setări CSV**. Nu trebuie să creezi un dashboard. De exemplu, `Prioritate alimentare consumatori_01` arată **Prioritate rețea (UTI)** dacă aceasta este valoarea citită. `Numai panouri (OSO)` este o alegere pentru **încărcarea bateriei** la `_06`, nu pentru `_01`.
+**Deschide interfața web** pe pagina add-on-ului. În fila cu **R/W** poți edita, de exemplu, `07_Limită de curent total de încărcare`, `08_Profil acumulator` sau `11_Tensiune de menținere`. Confirmi un singur meniu; panoul recitește registrul. Dacă invertorul păstrează valoarea veche, vezi **cerut / recitit**, nu o confirmare falsă. Nu trebuie să întrerupi bucla BMS.
 
-- **Erori active:** apar deasupra măsurătorilor, cu text în română și cod LCD (de exemplu **LCD 21: Ventilator blocat sau defect**). Butonul din **Erori** șterge numai istoricul; confirmarea se bazează pe numărul de înregistrări recitite, nu pe ACK.
-- **Baterie:** vezi bucla, interfața și protocolul selectat, de exemplu **Buclă închisă (RS485 · SRNE/WOW)**. În buclă închisă, SOC și tensiunea bateriei vin de la BMS prin invertor. Cu BMS dezactivat, SOC este estimat de invertor. Conversia Ah → kWh rămâne o estimare separată.
-- **Import de la vecin:** contor virtual persistent pentru **AC-in** (consumatori din rețea + încărcare baterie din rețea), utilizabil în HA Energy. Se adună **diferențe**, nu indexurile citite: kWh pentru consumatori, iar pentru noii Ah de încărcare se folosește media tensiunii bateriei. Contorul fizic rămâne referința.
-- **Este disponibilă rezerva?** În antet vezi tensiunea și frecvența de la intrarea AC chiar și când casa merge pe panouri/baterie. În HA ai o alarmă și durata lipsei observate. Date USB lipsă ≠ pană la vecin.
-- **Editare și CSV:** panoul pornește în **R**. Apasă **Activează R/W…** în dreapta sus pentru 5 minute, fără schimbare de configurație sau restart. Exportul și previzualizarea importului merg și în R; aplicarea cere confirmarea individuală și recitirea parametrului. MQTT rămâne doar pentru citire dacă nu autorizezi separat automatizările.
+- **Sarcină AC:** sursa de la ieșire (invertor sau bypass) este distinctă de linia **Rețea de rezervă: V / Hz** și de contorul **Import energie AC** în kWh.
+- **Acumulator:** în buclă închisă, SOC și tensiunea vin de la BMS prin invertor. În buclă deschisă, SOC este estimat de invertor. Conversia Ah → kWh rămâne o estimare.
+- **Erori:** un cod LCD activ apare pe prima pagină, cu explicație. Istoricul se verifică separat.
+- **Setări CSV:** export și previzualizare în R, aplicare individuală în R/W. MQTT rămâne doar pentru citire cu opțiunile implicite.
 
 [Meniuri disponibile, limite și proveniența valorilor →](ha-srne-modbus/PANEL.md)
 

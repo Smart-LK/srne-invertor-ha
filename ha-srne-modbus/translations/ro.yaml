@@ -20,14 +20,14 @@ configuration:
     name: Permite comenzi de service
     description: Acord suplimentar pentru pornire/oprire, ștergerea statisticilor și egalizare la plumb. Nu este necesar pentru ștergerea istoricului erorilor.
   write_limit_total_a:
-    name: Plafon al instalației pentru scrieri la meniul 07 (A)
-    description: Zero blochează scrierea. Completează numai după verificarea limitelor pe LCD, ale bateriei și ale invertorului.
+    name: 07_Plafon de scriere – încărcare totală (A)
+    description: Plafon nenul pentru toate scrierile. La 0, MQTT și CSV sunt blocate; editarea manuală permite 0–80 A în R/W.
   write_limit_ac_a:
-    name: Plafon al instalației pentru scrieri la meniul 28 (A)
-    description: Zero blochează scrierea. Limitează ce poți comanda din HA, nu schimbă singur curentul setat.
+    name: 28_Plafon de scriere – încărcare din rețea (A)
+    description: Plafon nenul pentru toate scrierile. La 0, MQTT și CSV sunt blocate; editarea manuală permite 0–80 A în R/W.
   write_limit_pv_a:
-    name: Plafon al instalației pentru scrieri la meniul PV 36 (A)
-    description: Zero blochează scrierea. Verifică întâi limitele de pe LCD.
+    name: 36_Plafon de scriere – încărcare din panouri (A)
+    description: Plafon nenul pentru toate scrierile. La 0, MQTT și CSV sunt blocate; editarea manuală permite 0–80 A în R/W.
   poll_interval:
     name: Interval telemetrie (secunde)
   slow_poll_interval:
