@@ -29,7 +29,7 @@ import paho.mqtt.client as mqtt
 import serial
 
 from backup_supply import BackupSupply
-from battery_source import LABELS, provenance, read_bms_settings
+from battery_source import LABELS, provenance, read_bms_menu, read_bms_state
 from energy import BatteryEnergy
 from fault_history import FaultHistory
 from grid_meter import GridImportMeter, counter32
@@ -909,8 +909,7 @@ def read_setting(mb, register):
     # Use the same short blocks that work during polling, not an untested
     # read spanning reserved registers or a value cached from an earlier poll.
     if register in (0xE215, 0xE21B):
-        mode, protocol = read_bms_settings(mb, BLOCKS["inverter_bms"])
-        return mode if register == 0xE215 else protocol
+        return read_bms_menu(mb, "32" if register == 0xE215 else "33", BLOCKS).raw
     if register in (0xE022, 0xE023):
         regs = mb.read_registers(register, 1)
         return regs[0] if regs and len(regs) == 1 else None
@@ -1332,10 +1331,11 @@ def poll_session(mb, bridge, cfg):
         refresh_lcd = False
         data.update(thresholds)
         # Two LCD menus and the live fault slots from the same poll, not cached P10.
-        mode, protocol = (None, None)
+        faults = data.get("fault_codes_raw")
         if supported_profile(product_info):
-            mode, protocol = read_bms_settings(mb, BLOCKS["inverter_bms"])
-        data.update(provenance(mode, protocol, data.get("fault_codes_raw")))
+            data.update(read_bms_state(mb, BLOCKS, faults))
+        else:
+            data.update(provenance(None, None, faults))
         if data["bms_loop_status"] != previous_bms_status:
             previous_bms_status = data["bms_loop_status"]
             if previous_bms_status:

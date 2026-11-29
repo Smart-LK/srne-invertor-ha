@@ -82,7 +82,7 @@ class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.client = Mock()
         self.client.is_connected.return_value = True
-        self.mb = Mock(spec=srne.ModbusRTU)
+        self.mb = Mock(spec=srne.ModbusRTU, last_read_exception=None)
         self.enterContext(patch.object(srne.mqtt, "Client", return_value=self.client))
         self.cfg = srne.DEFAULTS | {"serial_port": "unused"}
         self.bridge = srne.MqttBridge(self.cfg)
@@ -120,7 +120,14 @@ class BridgeTests(unittest.TestCase):
         state_calls = [c for c in deliveries if c.args[0] == "srne/state"]
         self.assertEqual(len(state_calls), 2)
         self.assertFalse(state_calls[0].kwargs["retain"])
-        self.assertNotIn("battery_charge_total_kwh", json.loads(state_calls[1].args[1]))
+        unidentified, identified = (json.loads(c.args[1]) for c in state_calls)
+        self.assertFalse(unidentified["profile_eligible"])
+        self.assertNotIn("bms_reads", unidentified)  # no BMS probe before exact profile identification
+        self.assertTrue(identified["profile_eligible"])
+        self.assertEqual(identified["bms_reads"]["32"]["problem"], "Fără răspuns FC03 valid")
+        for request in (call(0xE214, 2), call(0xE215, 1), call(0xE21B, 1)):
+            self.assertEqual(self.mb.read_registers.call_args_list.count(request), 1)
+        self.assertNotIn("battery_charge_total_kwh", identified)
         configs = [c for c in deliveries if c.args[0].endswith("/config")]
         self.assertLess(deliveries.index(state_calls[0]), deliveries.index(configs[0]))
         for c in configs:

@@ -224,6 +224,14 @@ class CsvTests(unittest.TestCase):
         self.assertEqual(len(report["rows"]), len(backup.NUMBERS))
         self.assertFalse(changes)
 
+    def test_unreadable_bms_word_explained_but_not_exported_as_a_setting(self):
+        sample = SAMPLE | {"bms_reads": {"32": {"raw": 0x7FFF, "problem": "Valoare indisponibilă (0x7FFF)"}},
+                           "bms_protocol": 7}
+        row = backup.fields("32", sample, CFG)
+        self.assertEqual(row[2:4], ["", "Valoare indisponibilă (0x7FFF)"])
+        self.assertEqual(backup.fields("33", sample, CFG)[2], "7")
+        self.assertEqual(backup.fields("32", SAMPLE | {"lcd_bms_bus": "RS485 (485)"}, CFG)[2], "485")
+
     def test_validation_ignores_file_permissions_and_never_imports_service(self):
         text = file_with({"01": "SBU", "07": "25,0", "36": "80", "11": "31,4", "02": "50", "06": "PWN"})
         plan, changes = backup.preview_csv(text, SAMPLE, CFG)

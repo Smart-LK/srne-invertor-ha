@@ -114,7 +114,8 @@ def fields(nr, data, cfg):
     if nr not in REMOTE_NUMERIC_MENUS:
         options += "; numai manual, nu prin CSV"
     if value is None:
-        return [nr, name, "", "Necitit", options]
+        problem = data.get("bms_reads", {}).get(nr, {}).get("problem")
+        return [nr, name, "", problem or "Necitit", options]
     if nr in ("08", "16", "32") and " (" in str(value) and value.endswith(")"):
         desc, token = label_parts(value)
         return [nr, name, token, desc, options]

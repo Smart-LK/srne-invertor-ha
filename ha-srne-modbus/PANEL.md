@@ -107,7 +107,9 @@ Metoda nu știe tensiunea exactă la care a intrat fiecare fracțiune de Ah, mai
 | Comunicație configurată sau necunoscută și cod **activ** 58 | **Comunicație BMS pierdută (LCD 58)**. Codul din istoric nu declanșează această stare. |
 | Meniu indisponibil sau listă de erori incompletă | Etichete neutre pentru SOC și tensiune; cel mult setările de comunicație citite între paranteze. Nu apare o avertizare BMS doar pentru lipsa datelor. |
 
-Dacă blocul E214–E21B nu oferă setările necesare, se recitesc separat numai meniurile lipsă prin FC03. Un protocol implicit fără interfață activată nu dovedește o legătură. Aceasta este indicația invertorului, nu o citire independentă a JBD. Nu modifica RS485 sau setările acumulatorului ca test. Numele de discovery și atributele `bucla_bms`, `interfata`, `protocol` și `cod_protocol` sunt disponibile fără schimbarea ID-urilor senzorilor. Energia calculată din Ah rămâne estimată inclusiv în buclă închisă.
+În **Acumulator → 32 / 33 → Detalii citire FC03** vezi cuvântul brut sau motivul pentru care nu există o selecție validă. Pentru 32 se citește `E214 × 2` (contează numai `E215`), cu o încercare `E215 × 1` dacă este nevoie. Pentru 33 se citește independent `E21B × 1`. Un protocol implicit fără interfață activată nu dovedește o legătură. Aceasta este indicația invertorului, nu o citire independentă a JBD. ID-urile senzorilor și atributele `bucla_bms`, `interfata`, `protocol` și `cod_protocol` rămân neschimbate. Energia calculată din Ah rămâne estimată inclusiv în buclă închisă.
+
+[Ce au verificat alte proiecte SMX-II și când ajută o captură USB fără scriere →](REGISTRE-SMX-II.md)
 
 ## Contor import energie AC
 

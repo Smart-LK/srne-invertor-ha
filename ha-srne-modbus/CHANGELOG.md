@@ -2,6 +2,7 @@
 
 ## [3.6.0] — 2026-11-29
 
+- **LCD 32/33:** citiri FC03 independente în blocurile scurte SMX-II (`E214 × 2`, respectiv `E21B × 1`); dacă 32 rămâne neclar se încearcă doar `E215 × 1`. În loc de „Necitit” generic, panoul distinge lipsa datelor de o excepție sau un cuvânt necunoscut și arată ce s-a citit. Nu deduce 485 din protocolul 07 și nu modifică setările BMS. [Surse și verificare doar prin citire](REGISTRE-SMX-II.md).
 - Scriere prin MQTT pentru 04/05/09/10/11/37/38 cu opt-in individual în `mqtt_write_allowlist`. Fereastră R/W de cel mult 5 minute, profil și valoare recitite, o singură scriere; fără adrese arbitrare. Toate scrierile MQTT respectă lista. La upgrade, `clear_faults` și acțiunile de service necesită acum înscriere explicită. Un **broker MQTT 5** este necesar în modul cu scrieri MQTT, pentru a respinge și comenzile retained publicate în timp real. Telemetria implicită rămâne pe 3.1.1.
 - Rezultat JSON pe `<prefix>/setting_result`, plus detalii brute în panou. Excepția invertorului (inclusiv `0x0B`) este distinctă de „ACK fără efect”, de lipsa confirmării și de refuzul local. Meniul nereușit nu se reîncearcă prin MQTT în aceeași fereastră. Intrare cu `.` sau `,`, fără rotunjirea pragurilor.
 - **Istoric P10:** recitire fără scriere din panou, inclusiv în R. Dacă după ACK lista rămâne identică, este afișată ca neștearsă; nu se retrimite comanda cât timp conținutul rămâne același pe conexiunea curentă. Nicio resetare și nicio modificare a alarmelor active.

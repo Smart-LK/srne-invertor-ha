@@ -24,6 +24,8 @@
 
 **Probă serială opțională, fără MQTT:** numai dacă ai deja un mediu Linux cu acces la port, `pyserial` și scriptul `srne_debug.py` din repo. Oprește add-on-ul (și orice alt master pe acel port). `python3 srne_debug.py --scan` doar listează porturile. Cu `PORT` setat la calea reală, `python3 srne_debug.py "$PORT" --addr 1 --baud 9600 --reg 0x0100 15` face o singură citire FC03 și afișează valorile brute. Un răspuns cu CRC valid izolează testul de HA/MQTT. Nu folosi `--write`. Închide scriptul înainte de repornirea add-on-ului. Nu trebuie instalat Python pe HAOS pentru pașii normali de mai sus.
 
+**Dacă numai „32_Interfață BMS” apare necitit:** verifică mai întâi 32 și 33 în panou, în R. Vezi [cum interpretezi FC03 și cum compari cu aplicația SRNE pe PC](REGISTRE-SMX-II.md). Nu ai nevoie de un alt master sau de modificarea setărilor acumulatorului.
+
 Pentru ajutor sunt suficiente: calea USB aleasă, versiunea add-on-ului, 20–30 de linii de jurnal de la pornire și dacă au venit două mesaje pe `srne/state`. Ascunde parolele, tokenurile și, dacă dorești, seria.
 
 ## 2. Actualizare în loc sau instalare nouă

@@ -76,6 +76,12 @@ function showTab(name) {
     label.append(el("strong", item.name), current);
     row.append(label);
     const r = { item, current };
+    if (["32", "33"].includes(item.number)) {
+      r.diagnostic = el("details");
+      r.trace = el("p");
+      r.diagnostic.append(el("summary", "Detalii citire FC03"), r.trace);
+      label.append(r.diagnostic);
+    }
     if (item.command) {
       const controls = el("div", null, "row-controls"),
         button = el("button", "Aplică…");
@@ -143,6 +149,19 @@ function updateRow(r) {
   const unknown = d.panel_unknown?.[item.number];
   current.textContent =
     value == null && unknown != null ? `Cod necunoscut: ${unknown}` : fmt(value, item.unit);
+  if (r.diagnostic) {
+    const read = d.bms_reads?.[item.number];
+    r.trace.textContent = read?.trace || "";
+    r.diagnostic.hidden = !read;
+    if (value == null)
+      current.textContent =
+        read?.problem ||
+        (!d.timestamp
+          ? "Aștept date USB recente"
+          : !d.profile_eligible
+            ? "Profil neidentificat sau nesuportat"
+            : "În așteptarea citirii");
+  }
   if (item.number === "33" && Number.isInteger(value))
     current.textContent = `Cod ${String(value).padStart(2, "0")}${d.bms_protocol_name && !d.bms_protocol_name.startsWith("protocol ") ? " · " + d.bms_protocol_name : ""}`;
   if (r.sync) r.sync.disabled = !snapshot.writable || value == null;
