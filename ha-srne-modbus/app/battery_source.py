@@ -1,44 +1,60 @@
-"""Battery provenance as reported by the inverter, not an independent BMS poll.
+"""Read the two BMS menu settings and interpret them with the *live* LCD codes."""
 
-E215 selects the BMS interface; the *current* fault 58 reports communication
-loss. Neither E21B (selected protocol) nor an old P10 record is a heartbeat.
-"""
+from panel import complete_faults
 
 LABELS = {
     "configured": ("SOC baterie (BMS prin invertor)", "Tensiune baterie (BMS prin invertor)"),
     "open": ("SOC baterie (estimat de invertor)", "Tensiune baterie (invertor)"),
-    "lost": ("SOC baterie (legătură BMS pierdută)", "Tensiune baterie (sursă neconfirmată)"),
-    "unknown": ("SOC baterie (sursă neconfirmată)", "Tensiune baterie (sursă neconfirmată)"),
+    "lost": ("SOC baterie (legătură BMS pierdută)", "Tensiune baterie"),
+    "unknown": ("SOC baterie", "Tensiune baterie"),
 }
+BUS = {0: "Dezactivat", 1: "RS485", 2: "CAN"}  # E215, LCD 32
+# E21B, LCD 33. Only name corroborated options; keep other valid codes numeric.
+PROTOCOL = {0: "PACE", 7: "SRNE/WOW", 8: "Pylontech"}
 
 
-def provenance(settings, faults):
-    mode = settings[1] if settings and len(settings) == 8 else None  # E215
-    protocol = settings[7] if settings and len(settings) == 8 else None  # E21B (raw)
+def read_bms_settings(mb, block):
+    """Keep the working block read. If a menu is missing, try just that word (FC03)."""
+    words = mb.read_registers(*block)
+    mode = words[1] if words and len(words) == 8 else None
+    protocol = words[7] if words and len(words) == 8 else None
+
+    def word(address):
+        result = mb.read_registers(address, 1)
+        return result[0] if result and len(result) == 1 else None
+
+    if mode not in BUS:
+        mode = word(0xE215)
+    if mode != 0 and protocol not in range(31):
+        protocol = word(0xE21B)
+    return mode, protocol
+
+
+def provenance(mode, protocol, faults):
+    bus = BUS.get(mode)
+    valid_protocol = protocol in range(31)  # zero is a protocol, not "off"
+    protocol_name = PROTOCOL.get(protocol, f"protocol {protocol}") if valid_protocol else None
+    info = " · ".join(s for s in (bus, protocol_name) if s) if mode in (1, 2) else None
     if mode == 0:
-        key, status = "open", "Buclă deschisă · BMS dezactivat pe invertor"
-        if faults and 58 in faults:
-            status += " · alarmă 58 prezentă"
+        key, status = "open", "Buclă deschisă"
     elif faults and 58 in faults:
-        key, status = "lost", "Legătură BMS pierdută · alarmă activă 58"
-    elif (
-        mode in (1, 2)
-        and faults is not None
-        and len(faults) == 4
-        and not any(word in (0x7FFF, 0xFFFF) for word in faults)
-    ):
-        bus = "RS485" if mode == 1 else "CAN"
-        key, status = "configured", f"Buclă închisă configurată · {bus} · fără alarmă 58"
+        key, status = "lost", "Comunicație BMS pierdută (LCD 58)"
+    elif info and valid_protocol and complete_faults(faults):
+        key, status = "configured", f"Buclă închisă ({info})"
     else:
-        key, status = "unknown", "Stare buclă BMS neconfirmată · date lipsă sau necunoscute"
+        # Neither an unreadable fault list nor the default protocol 7 proves a loop.
+        # Leave HA unknown, with neutral metric labels and no warning in the overview.
+        key, status = "unknown", None
     result = {
         "bms_link": key,
         "bms_loop_status": status,
         "battery_soc_label": LABELS[key][0],
         "battery_voltage_label": LABELS[key][1],
     }
-    if mode in (0, 1, 2):
+    if bus:
         result["bms_interface_code"] = mode
-    if protocol is not None and 0 <= protocol <= 30:
-        result["bms_protocol"] = protocol
+    if valid_protocol:
+        result.update(bms_protocol=protocol, bms_protocol_name=protocol_name)
+    if info:
+        result["bms_menu_info"] = info
     return result

@@ -4,6 +4,7 @@ Menu numbers are LCD identifiers, NOT Modbus addresses. This is a closed
 allowlist; no caller supplies an address or a free-form register value.
 """
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 MODEL = "HF2450S80H (Easun ISI Max II 3.6kW/24V)"
@@ -159,15 +160,29 @@ FAULTS = {
 }
 
 
+def decode_clock(regs):
+    year_month, day_hour, min_sec = regs
+    try:
+        return datetime(2002 + (year_month >> 8), year_month & 255,
+                        day_hour >> 8, day_hour & 255, min_sec >> 8, min_sec & 255)
+    except ValueError:
+        return None
+
+
 def fault_text(code: int) -> str:
     return f"{code:02d}: {FAULTS.get(code, 'Cod nedocumentat pentru acest profil')}"
 
 
+def complete_faults(regs):
+    return regs is not None and len(regs) == 4 and not any(v in (0x7FFF, 0xFFFF) for v in regs)
+
+
 def active_faults(regs: list[int]) -> dict:
     codes = [code for code in dict.fromkeys(regs) if code not in (0, 0x7FFF, 0xFFFF)]
-    complete = len(regs) == 4 and all(code not in (0x7FFF, 0xFFFF) for code in regs)
+    complete = complete_faults(regs)
     parts = list(map(fault_text, codes))
+    lcd = [f"LCD {text}" for text in parts]
     if not complete:
         parts.append("Listă de erori active incompletă")
     return {"fault_codes_raw": regs, "fault_active": True if codes else False if complete else None,
-            "active_faults_text": "; ".join(parts) or "Nicio eroare activă"}
+            "active_faults_lcd": lcd, "active_faults_text": "; ".join(parts) or "Nicio eroare activă"}

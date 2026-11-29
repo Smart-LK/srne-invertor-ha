@@ -1,5 +1,12 @@
 # Changelog — SRNE Invertor Modbus HA Addon
 
+## [3.4.1] — 2026-11-29
+
+- **Șterge doar istoricul**: pre-citire, o singură comandă `DF02 = 0x00CC` (FC16, un singur registru) și verificare în P10, inclusiv recitire întârziată după ACK dacă este necesar. Rezultatul indică **înainte → după** și deosebește istoricul neschimbat de o citire incompletă. Nu se repetă scrierea și nu se resetează invertorul. Sloturile indisponibile nu sunt coduri LCD 65535/32767.
+- **Erori active pe prima pagină**, cu cod LCD și explicație în română. Nu se ascund la ștergerea istoricului.
+- **Buclă închisă (RS485 · SRNE/WOW)** când ambele meniuri sunt citite astfel și nu există alarmă activă de comunicație. Se reîncearcă doar citirea registrelor lipsă; nu se modifică setările BMS. Fără avertizări de „buclă neconfirmată” la date lipsă; o alarmă reală LCD 58 rămâne vizibilă.
+- Aceleași opțiuni și ID-uri HA. Verificare în simulator; efectul pe firmware-ul fizic se stabilește prin recitire, nu prin ACK.
+
 ## [3.4.0] — 2026-11-29
 
 - În dreapta sus, **Activează R/W…** funcționează cu opțiunile implicite, fără restart. Revine la R după 5 minute, la deconectare sau la cerere. Activarea nu scrie nimic în invertor. Plafoanele, lista de meniuri, pre-citirea și verificarea răspunsului rămân active.

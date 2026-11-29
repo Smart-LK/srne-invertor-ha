@@ -73,7 +73,7 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 
 ### P10 — Fault Records (F800-F9F0)
 
-32 inregistrari x 16 regs. `[0]=fault_code, [1-3]=time, [4-15]=data snapshot`.
+Până la 32 de înregistrări × 16 registre. `[0]=fault_code, [1-3]=time, [4-15]=data snapshot`. Nu se numără umplutura `FFFF/7FFF` ca eroare LCD. Vezi [ce confirmă ștergerea și cum sunt tratate cele 16/32 poziții](PANEL.md#erori-acum-și-în-istoric).
 Citite după primul eșantion, periodic (intervalul lent), la schimbarea alarmelor și după ștergere. Codurile **active** sunt valorile individuale de la 0204–0207, nu numărul de înregistrări P10.
 
 ---

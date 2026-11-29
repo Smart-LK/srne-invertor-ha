@@ -44,6 +44,7 @@ async function send(command, value, question) {
   try {
     const answer = await post("command", { command, value });
     $("notice").textContent = answer.message;
+    if (command === "clear_faults") await getState(); // show verification in progress at the button, too
     const card = [...rows.values()].find((r) => r.item.command === command);
     if (card && card.input) {
       card.input.value = "";
@@ -182,7 +183,9 @@ function render() {
       : d.backup_missing === false
         ? "Prezența nu înseamnă consum din rețea."
         : "Durată necunoscută";
-  $("bms-status").textContent = d.bms_loop_status || "Stare buclă BMS necitită";
+  const bms = d.bms_loop_status || (d.bms_menu_info ? `BMS (${d.bms_menu_info})` : "");
+  $("bms-status").textContent = bms;
+  $("bms-status").hidden = !bms;
   $("bms-status").dataset.state = d.bms_link || "unknown";
   $("link").textContent =
     `USB-B · Modbus RTU${d.fw_app_version ? " · APP " + d.fw_app_version : ""}${d.fw_boot_version ? " · BootApp " + d.fw_boot_version : ""}`;
@@ -212,15 +215,30 @@ function render() {
     showTab(Object.keys(snapshot.menu)[0]);
   }
   for (const r of rows.values()) updateRow(r);
+  // Only *current* LCD codes belong in the overview. Don't re-announce the
+  // same alert to screen readers every time this tab polls the HTTP endpoint.
+  const alerts = d.fault_active === true ? d.active_faults_lcd || [] : [];
+  const warning = $("live-faults");
+  if (warning.dataset.codes !== JSON.stringify(alerts)) {
+    $("live-fault-list").replaceChildren(...alerts.map((text) => el("li", text)));
+    warning.hidden = !alerts.length;
+    warning.dataset.codes = JSON.stringify(alerts);
+  }
   $("active").textContent = d.active_faults_text ?? "Starea erorilor active nu a fost citită.";
   $("active").dataset.alarm = String(d.fault_active === true);
   const history = d.fault_history;
+  $("history-summary").textContent = !history
+    ? ""
+    : d.fault_count == null
+      ? `Citire incompletă: ${d.fault_history_slots}/${d.fault_history_capacity} poziții lizibile.`
+      : `Înregistrări: ${d.fault_count} · ${d.fault_history_slots} poziții verificate.`;
   $("history").replaceChildren(
     ...(history?.length
       ? history.map((r) => el("li", `${r.time || "Dată nevalidă"} — ${r.desc}`))
-      : [el("li", history ? "Nicio înregistrare." : "Istoricul nu a fost citit integral.")]),
+      : [el("li", d.fault_count === 0 ? "Nicio înregistrare." : "Istoricul nu a fost citit integral.")]),
   );
-  $("clear").disabled = !snapshot.writable || !history?.length;
+  $("clear").textContent = snapshot.clearing_history ? "Verific istoricul…" : "Șterge doar istoricul…";
+  $("clear").disabled = !snapshot.writable || snapshot.clearing_history || !(d.fault_count > 0);
   $("neighbor-index").textContent = fmt(d.neighbor_import_total_kwh, "kWh") + " · estimat";
   $("meter-info").textContent =
     (d.neighbor_meter_status || "În așteptarea contoarelor AC-in.") +

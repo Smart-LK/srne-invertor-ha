@@ -12,11 +12,12 @@ HAOS pe Dell Wyse (master) ── USB-A ↔ USB-B ── invertor (slave Modbus)
 
 > ⚠️ **Portul RS485 WiFi / SmartESS al invertorului rămâne GOL.** Nu pune un al doilea master pe magistrala de monitorizare. Lasă legătura funcțională invertor ↔ JBD pe **SRNE**; Pylontech nu funcționează în configurația testată. Add-on-ul nu schimbă protocolul BMS.
 
-## Panou invertor · 3.4.0
+## Panou invertor · 3.4.1
 
 **Deschide interfața web** pe pagina add-on-ului. Meniurile sunt grupate în **AC**, **Panouri**, **Baterie** și **Protecții**; ai separat **Erori**, **Energie** și **Setări CSV**. Nu trebuie să creezi un dashboard. De exemplu, `Prioritate alimentare consumatori_01` arată **Prioritate rețea (UTI)** dacă aceasta este valoarea citită. `Numai panouri (OSO)` este o alegere pentru **încărcarea bateriei** la `_06`, nu pentru `_01`.
 
-- **Baterie:** vezi bucla BMS, sursa SOC și sursa tensiunii. În buclă închisă ambele vin de la BMS prin invertor; fără buclă, SOC este estimat de invertor. Conversia Ah → kWh rămâne o estimare separată.
+- **Erori active:** apar deasupra măsurătorilor, cu text în română și cod LCD (de exemplu **LCD 21: Ventilator blocat sau defect**). Butonul din **Erori** șterge numai istoricul; confirmarea se bazează pe numărul de înregistrări recitite, nu pe ACK.
+- **Baterie:** vezi bucla, interfața și protocolul selectat, de exemplu **Buclă închisă (RS485 · SRNE/WOW)**. În buclă închisă, SOC și tensiunea bateriei vin de la BMS prin invertor. Cu BMS dezactivat, SOC este estimat de invertor. Conversia Ah → kWh rămâne o estimare separată.
 - **Import de la vecin:** contor virtual persistent pentru **AC-in** (consumatori din rețea + încărcare baterie din rețea), utilizabil în HA Energy. Se adună **diferențe**, nu indexurile citite: kWh pentru consumatori, iar pentru noii Ah de încărcare se folosește media tensiunii bateriei. Contorul fizic rămâne referința.
 - **Este disponibilă rezerva?** În antet vezi tensiunea și frecvența de la intrarea AC chiar și când casa merge pe panouri/baterie. În HA ai o alarmă și durata lipsei observate. Date USB lipsă ≠ pană la vecin.
 - **Editare și CSV:** panoul pornește în **R**. Apasă **Activează R/W…** în dreapta sus pentru 5 minute, fără schimbare de configurație sau restart. Exportul și previzualizarea importului merg și în R; aplicarea cere confirmarea individuală și recitirea parametrului. MQTT rămâne doar pentru citire dacă nu autorizezi separat automatizările.

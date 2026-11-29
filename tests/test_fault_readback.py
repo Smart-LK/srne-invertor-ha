@@ -1,0 +1,286 @@
+"""The command's serial receipt is not the history, and the history is not the LCD."""
+
+import itertools
+import struct
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, call, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ha-srne-modbus" / "app"))
+import inverter_mqtt as app
+from battery_source import provenance, read_bms_settings
+from panel import active_faults, fault_text
+
+
+class HistoryWire:
+    """RTU device with one active alarm and an independent, optionally slow P10 erase."""
+
+    def __init__(
+        self, *, erase_at=2, reject=False, wrong_ack=False, lost_ack=False, new_fault=False, upper="normal"
+    ):
+        self.wrong_ack, self.lost_ack, self.new_fault = wrong_ack, lost_ack, new_fault
+        self.scan = 0
+        self.erase_at, self.reject, self.upper = erase_at, reject, upper
+        self.writes = []
+        self.reply = b""
+        self.active = [14, 0, 0, 0]
+
+    def reset_input_buffer(self):
+        self.reply = b""
+
+    def read(self, size):
+        data, self.reply = self.reply[:size], self.reply[size:]
+        return data
+
+    def write(self, frame):
+        unit, fc, addr, count = struct.unpack(">BBHH", frame[:6])
+        assert unit == 1 and app._crc16(frame[:-2]) == int.from_bytes(frame[-2:], "little")
+        if fc == 3:
+            if addr == 0x0204:
+                words = self.active
+            else:
+                assert addr in range(0xF800, 0xFA00, 16) and count == 16
+                if addr == 0xF800:
+                    self.scan += 1
+                empty = self.writes and not self.reject and self.scan >= self.erase_at
+                words = [0] * 16
+                if addr == 0xF820 and not empty:
+                    words[:4] = [21, (24 << 8) + 11, (29 << 8) + 10, 1]
+                if addr == 0xF810 and empty and self.new_fault:
+                    words[0] = 14
+            if addr >= 0xF900 and self.upper == "illegal":
+                pdu = bytes([1, 0x83, 2])
+            else:
+                if addr >= 0xF900 and (self.upper == "padding" or self.upper == "lost" and self.writes):
+                    words = [0xFFFF] * count
+                pdu = struct.pack(f">BBB{count}H", unit, 3, count * 2, *words)
+        else:
+            # No FC06 echo, reset, clear-stats or P10 slot writes allowed.
+            self.writes.append(frame)
+            assert frame[:-2] == bytes.fromhex("01 10 DF 02 00 01 02 00 CC")
+            pdu = bytes([1, 0x90, 3]) if self.reject else frame[:6]
+            if self.lost_ack:
+                return  # command applied, but no response on the wire
+            if self.wrong_ack:
+                pdu = bytes.fromhex("01 10 df 02 00 02")  # valid CRC but count 2 ≠ requested count 1
+        self.reply = pdu + struct.pack("<H", app._crc16(pdu))
+
+
+class ClearTests(unittest.TestCase):
+    def execute(self, **options):
+        mb = app.ModbusRTU("sim", read_only=False)
+        wire = mb._ser = HistoryWire(**options)
+        bridge = Mock()
+        bridge.permits.return_value = True
+        request = app.Request("clear_faults", 1, 0, float("inf"))
+        history = app.FaultHistory(mb)
+        # Advance synthetic time even when the simulated device sends no ACK.
+        with (
+            patch.object(app.time, "sleep"),
+            patch.object(app.time, "monotonic", side_effect=itertools.count(0, 0.05).__next__),
+        ):
+            app.perform_command(mb, bridge, request, history)
+            live = active_faults(mb.read_registers(0x0204, 4))
+        self.assertEqual(len(wire.writes), 1)
+        self.assertEqual(live["active_faults_lcd"], ["LCD 14: Suprasarcină la ieșirea invertorului"])
+        return wire.scan, history.latest.state(), bridge.report.call_args.args[0]
+
+    def test_delayed_erase_reads_twice_after_one_write(self):
+        scans, state, msg = self.execute(erase_at=3)
+        self.assertEqual(scans, 3)
+        self.assertEqual(state["fault_count"], 0)
+        self.assertIn("Ștergere confirmată: 1 → 0", msg)
+
+    def test_ack_without_effect_is_failure(self):
+        scans, state, msg = self.execute(erase_at=100)
+        self.assertEqual(scans, 3)
+        self.assertEqual(state["fault_count"], 1)
+        self.assertIn("neconfirmată: 1 → 1", msg)
+        self.assertIn("aceleași înregistrări", msg)
+
+    def test_short_banks_distinguished_from_missing_data(self):
+        for upper in ("padding", "illegal"):
+            with self.subTest(upper=upper):
+                scans, state, msg = self.execute(upper=upper)
+                self.assertEqual(scans, 2)
+                self.assertEqual(state["fault_count"], 0)
+                self.assertIn("16 poziții recitite", msg)
+        scans, state, msg = self.execute(upper="lost")
+        self.assertEqual(scans, 3)
+        self.assertNotIn("fault_count", state)
+        self.assertIn("neverificată", msg)
+
+    def test_exception_is_not_retried_or_reported_as_a_clear(self):
+        scans, state, msg = self.execute(reject=True)
+        self.assertEqual(scans, 2)
+        self.assertEqual(state["fault_count"], 1)
+        self.assertIn("excepție Modbus 0x03", msg)
+        self.assertIn("neconfirmată", msg)
+
+    def test_invalid_receipt_and_new_records_have_distinct_results(self):
+        for receipt in ({"wrong_ack": True}, {"lost_ack": True}):
+            with self.subTest(receipt=receipt):
+                scans, state, msg = self.execute(**receipt)
+                self.assertEqual(scans, 2)
+                self.assertEqual(state["fault_count"], 0)
+                self.assertIn("Istoric gol la recitire: 1 → 0", msg)
+                self.assertIn("Scriere neconfirmată", msg)
+        scans, state, msg = self.execute(new_fault=True)
+        self.assertEqual(scans, 3)
+        self.assertEqual(state["fault_history"][0]["code"], 14)
+        self.assertIn("neconfirmată: 1 → 1", msg)
+        self.assertIn("lista s-a schimbat", msg)
+
+    def test_unreadable_or_empty_baseline_never_writes_even_when_permitted(self):
+        mb = Mock(last_read_exception=None)
+        zero, filler = [0] * 16, [0xFFFF] * 16
+        for reads, slots, count in [
+            ([None], 0, None),
+            ([filler] * 32, 0, None),
+            ([zero] * 32, 32, 0),
+            ([filler] + [zero] * 31, 31, None),
+            ([zero] * 16 + [None], 16, None),
+            ([zero] * 16 + [[0xFFFF] + [0] * 15] + [filler] * 15, 16, None),
+            ([[21] + [0] * 15, None], 1, None),
+        ]:
+            with self.subTest(slots=slots, count=count):
+                mb.read_registers.side_effect = reads
+                history = app.FaultHistory(mb)
+                msg = history.clear(lambda: True, Mock())
+                self.assertIn("nu am scris", msg)
+                self.assertEqual(history.latest.slots_read, slots)
+                self.assertEqual(history.latest.state().get("fault_count"), count)
+        mb.write_registers.assert_not_called()
+        mb.write_register.assert_not_called()
+
+    def test_known_upper_bank_cannot_silently_shrink_on_later_poll_or_baseline(self):
+        mb = Mock(last_read_exception=None)
+        history = app.FaultHistory(mb)
+        full = [[21] + [0] * 15] + [[0] * 16] * 31
+        shortened = full[:16] + [[0x7FFF] * 16] * 16
+        mb.read_registers.side_effect = full + shortened + shortened
+        self.assertEqual(history.refresh().state()["fault_count"], 1)
+        self.assertNotIn("fault_count", history.refresh().state())
+        self.assertIn("16/32", history.clear(lambda: True, Mock()))
+        mb.write_registers.assert_not_called()
+
+
+class ClearAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(app.mqtt, "Client"))
+        self.enterContext(patch.object(app, "Timer"))
+        self.b = app.MqttBridge(app.DEFAULTS | {"read_only": False})
+        self.b.publish({}, {"serial_number": "SIM", "model_code": 21, "fw_app_version": 6.64})
+        self.token = self.b.set_access(True)["token"]
+
+    def test_duplicate_survives_neither_queue_nor_worker_handoff(self):
+        b = self.b
+        b.submit_panel("clear_faults", "1", self.token)
+        with self.assertRaisesRegex(RuntimeError, "deja în curs"):
+            b.submit("clear_faults", "1")
+        self.assertEqual(b.wait_command(0).key, "clear_faults")
+        self.assertTrue(b.snapshot(self.token)["clearing_history"])
+        with self.assertRaisesRegex(RuntimeError, "deja în curs"):
+            b.submit_panel("clear_faults", "1", self.token)
+        self.assertIsNone(b.wait_command(0))
+
+    def test_cancellation_and_full_queue_release_busy_marker(self):
+        b = self.b
+        b.submit("buzzer", "Activat (ENA)")
+        with self.assertRaisesRegex(RuntimeError, "așteaptă deja"):
+            b.submit("clear_faults", "1")
+        self.assertFalse(b.clearing_history.is_set())
+        b.wait_command(0)
+        b.submit("clear_faults", "1")
+        b.set_access(False)
+        self.assertFalse(b.snapshot()["clearing_history"])
+        self.assertIsNone(b.wait_command(0))
+
+    def test_lease_and_deadline_are_rechecked_after_the_last_baseline_slot(self):
+        b = self.b
+        for revoke in (False, True):
+            with self.subTest(revoke=revoke):
+                token = b.set_access(True)["token"]
+                b.submit_panel("clear_faults", "1", token)
+                req = b.wait_command(0)
+                mb = Mock()
+                now = req.deadline - 15
+
+                def read(addr, size):
+                    nonlocal now
+                    if addr == 0xF9F0:
+                        if revoke:
+                            b.set_access(False)
+                        else:
+                            now = req.deadline
+                    return [21 if addr == 0xF800 else 0] + [0] * 15
+
+                mb.read_registers.side_effect = read
+                with patch.object(app.time, "monotonic", side_effect=lambda: now):
+                    app.perform_command(mb, b, req, app.FaultHistory(mb))
+                self.assertEqual(mb.read_registers.call_count, 32)
+                self.assertIn("nu am scris", b.last_result)
+                mb.write_registers.assert_not_called()
+                mb.write_register.assert_not_called()
+                b.clearing_history.clear()  # serial owner's finally
+
+
+class MenuAndLCDTests(unittest.TestCase):
+    def test_rs485_menus_read_even_when_surrounding_block_is_unavailable(self):
+        mb = Mock()
+        mb.read_registers.side_effect = [None, [1], [7]]
+        settings = read_bms_settings(mb, app.BLOCKS["inverter_bms"])
+        self.assertEqual(
+            mb.read_registers.call_args_list, [call(0xE214, 8), call(0xE215, 1), call(0xE21B, 1)]
+        )
+        state = provenance(*settings, [21, 0, 0, 0])
+        self.assertEqual(state["bms_loop_status"], "Buclă închisă (RS485 · SRNE/WOW)")
+        self.assertIn("BMS prin invertor", state["battery_soc_label"])
+        self.assertIn("BMS prin invertor", state["battery_voltage_label"])
+        mb.reset_mock()
+        mb.read_registers.side_effect = [[0, 2, 0, 0, 0, 0, 0, 0xFFFF], [19]]
+        self.assertEqual(
+            provenance(*read_bms_settings(mb, app.BLOCKS["inverter_bms"]), [0] * 4)["bms_loop_status"],
+            "Buclă închisă (CAN · protocol 19)",
+        )
+        self.assertEqual(mb.read_registers.call_args_list, [call(0xE214, 8), call(0xE21B, 1)])
+        self.assertEqual(provenance(1, 0, [0] * 4)["bms_protocol_name"], "PACE")
+
+    def test_no_false_healthy_or_unconfirmed_nag_from_missing_menus_or_faults(self):
+        for mode, proto, faults in [
+            (None, 7, [0] * 4),
+            (1, None, [0] * 4),
+            (1, 0xFFFF, [0] * 4),
+            (1, 7, None),
+            (1, 7, [0, 0, 0, 0xFFFF]),
+        ]:
+            state = provenance(mode, proto, faults)
+            self.assertIsNone(state["bms_loop_status"])
+            self.assertEqual(state["bms_link"], "unknown")
+            self.assertEqual(
+                (state["battery_voltage_label"], state["battery_soc_label"]),
+                ("Tensiune baterie", "SOC baterie"),
+            )
+        self.assertEqual(provenance(None, None, [58, 0xFFFF, 0, 0])["bms_link"], "lost")
+        self.assertIn("LCD 58", provenance(1, 7, [58, 0, 0, 0])["bms_loop_status"])
+
+    def test_short_fault_read_repairs_filler_but_failed_read_keeps_known_alarm(self):
+        for original, short, want in [
+            ([0xFFFF] * 4, [1, 21, 21, 111], [1, 21, 111]),
+            ([14, 0xFFFF, 0, 0], None, [14]),
+            ([14, 0xFFFF, 0xFFFF, 0], [0xFFFF, 58, 0xFFFF, 0], [14, 58]),
+            ([0xFFFF] * 4, None, []),
+        ]:
+            mb = Mock()
+            mb.read_registers.side_effect = [[0] * 15, [0] * 16, original + [0] * 27, short, None, None, None]
+            with patch.object(app.time, "sleep"):
+                data = app.read_fast(mb)
+            self.assertEqual(data["active_faults_lcd"], [f"LCD {fault_text(code)}" for code in want])
+            self.assertIs(data["fault_active"], True if want else None)
+            self.assertIn(call(0x0204, 4), mb.read_registers.call_args_list)
+        self.assertEqual(active_faults([0] * 4)["active_faults_lcd"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

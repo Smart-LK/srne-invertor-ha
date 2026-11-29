@@ -68,11 +68,16 @@ Meniu LCD;Nume meniu;Valoare actuală din invertor;Explicația valorii;Opțiuni 
 
 ## Erori: acum și în istoric
 
-**Erori active**: 0204–0207 conțin până la **patru coduri zecimale**, nu biți. `0` înseamnă poziție liberă. De exemplu: `01: Baterie: alarmă de subtensiune`, `14: Suprasarcină la ieșirea invertorului`, `21: Ventilator blocat sau defect`. Pentru un cod fără corespondență sigură se păstrează numărul. Dacă citirea lipsește, panoul nu spune „Nicio eroare”.
+**Atenționarea de pe prima pagină** afișează numai alarmele **active acum**, cu text și codul de pe LCD (de exemplu **LCD 14: Suprasarcină la ieșirea invertorului**). Rămâne vizibilă și când schimbi fila sau ștergi istoricul. Registrele 0204–0207 conțin până la patru coduri zecimale, nu biți. `0` înseamnă poziție liberă. Un cod real necunoscut păstrează numărul; valorile indisponibile nu devin alarme. La o citire lipsă, fila **Erori** nu afirmă că totul este în regulă.
 
-**Istoric**: 32 de poziții P10, citite după primul eșantion, la `slow_poll_interval`, la schimbarea codurilor active și după o comandă de ștergere. Înregistrările sunt ordonate după data RTC validă, nu după numărul slotului. O dată nevalidă e marcată separat; o citire incompletă nu devine „0 erori”. Un istoric plin poate coexista cu **nicio eroare activă**.
+**Istoricul** este memoria P10 a invertorului, nu istoricul HA și nu o listă de alarme încă active. Se sondează până la 32 de poziții, după primul eșantion, la intervalul lent și la schimbarea codurilor active. Panoul arată câte poziții a putut verifica. Dacă toate primele 16 sunt lizibile și *întreaga* bancă superioară răspunde cu umplutură uniformă (`FFFF`/`7FFF`) sau adresă nesuportată, se raportează cele 16 poziții lizibile. Dacă banca superioară a fost deja citită pe aceeași conexiune, dispariția ei este o citire incompletă, nu trecerea de la 32 la 16 poziții. Un timeout, o citire parțială sau un bloc de memorie integral indisponibil nu înseamnă „0 erori”. Înregistrările sunt ordonate după data RTC validă.
 
-**Șterge doar istoricul…** cere confirmare în panou; este `DF02 = 0xCC`, urmat de recitirea tuturor sloturilor. Un ecou Modbus singur nu dovedește că istoricul e gol. Nu șterge cauza unei alarme, nu comandă pornire/oprire și nu atinge statisticile de energie. Salvează informațiile utile înainte: ștergerea din invertor este definitivă. MQTT/automatizările nu afișează dialog de confirmare; limitează cine poate publica pe topicurile de comandă.
+**Șterge doar istoricul…** cere R/W și confirmare. Păstrează informațiile importante înainte: ștergerea din invertor este definitivă. Add-on-ul citește mai întâi istoricul; dacă este deja gol sau nu se poate verifica, nu scrie. Altfel trimite **o singură scriere FC16 (`0x10`), un registru, `DF02 = 0x00CC`**. ACK înseamnă răspuns la comandă, nu dovada ștergerii. Urmează o recitire P10; după ACK, dacă memoria încă nu e goală sau nu e lizibilă, se mai face **doar o citire**, nu o altă scriere.
+
+- **„Ștergere confirmată: N → 0”**: istoricul a fost găsit gol în toate pozițiile verificate. Dacă avertizarea cu un cod LCD rămâne, invertorul încă raportează acea condiție.
+- **„Ștergere neconfirmată: N → M”**: au rămas înregistrări. Rezultatul spune dacă sunt aceleași sau dacă lista s-a schimbat. **„Neverificată”** indică o citire incompletă. La lipsă ACK se arată separat ce s-a putut reciti. Pentru diagnostic, notează mesajul complet de la **Rezultat comandă**, numărul de poziții verificate și codurile **active**; nu este nevoie de încercări repetate.
+
+Nu se scriu zerouri în sloturile P10, nu se resetează invertorul, nu se șterg contoarele și nu se suprimă alarmele. MQTT/automatizările nu afișează dialog de confirmare; limitează cine poate publica pe topicurile de comandă.
 
 ## Ce este măsurat și ce este estimat
 
@@ -97,12 +102,12 @@ Metoda nu știe tensiunea exactă la care a intrat fiecare fracțiune de Ah, mai
 
 | Ce raportează invertorul în sondajul curent | Ce vezi în vedere generală și în MQTT |
 |---|---|
-| E215 = 1 (RS485) sau 2 (CAN), patru poziții de erori citite, fără cod 58 | **Buclă închisă configurată** și interfața; **SOC baterie (BMS prin invertor)** și **Tensiune baterie (BMS prin invertor)**. |
+| LCD 32 / E215 = RS485 sau CAN, protocol selectat la LCD 33 / E21B și coduri active citite fără 58 | **Buclă închisă (RS485 · SRNE/WOW)**, de exemplu pentru protocolul 07. Atât SOC cât și tensiunea sunt **BMS prin invertor**. Alte selecții afișează protocolul citit (codul numeric dacă numele diferă între modele). |
 | E215 = 0 (dezactivat) | **Buclă deschisă**; numai SOC este etichetat „estimat de invertor”. Tensiunea este cea raportată de invertor. |
-| Comunicație configurată sau necunoscută, alarmă **activă** 58 | Legătură BMS pierdută; valorile raportate nu mai sunt prezentate ca date BMS confirmate. |
-| Date lipsă, cod necunoscut sau lista de erori necitită cu interfața activată | **Sursă neconfirmată**, nu presupunem automat nici BMS, nici estimare. |
+| Comunicație configurată sau necunoscută și cod **activ** 58 | **Comunicație BMS pierdută (LCD 58)**. Codul din istoric nu declanșează această stare. |
+| Meniu indisponibil sau listă de erori incompletă | Etichete neutre pentru SOC și tensiune; cel mult setările de comunicație citite între paranteze. Nu apare o avertizare BMS doar pentru lipsa datelor. |
 
-Aceasta este **indicația invertorului**, nu verificarea independentă a fiecărui mesaj dintre JBD și invertor. E21B este protocolul selectat, nu dovada unei legături vii; codul 58 din *istoric* nu este o alarmă curentă. Nu modifica RS485 sau setările bateriei ca test. Numele de discovery și atributul `bucla_bms` se actualizează fără a schimba ID-urile celor doi senzori. Dacă ai redenumit manual o entitate în HA, consultă atributul sau senzorul **Buclă BMS**. Energia bateriei calculată din Ah rămâne **estimată**, inclusiv în buclă închisă.
+Dacă blocul E214–E21B nu oferă setările necesare, se recitesc separat numai meniurile lipsă prin FC03. Un protocol implicit fără interfață activată nu dovedește o legătură. Aceasta este indicația invertorului, nu o citire independentă a JBD. Nu modifica RS485 sau setările bateriei ca test. Numele de discovery și atributele `bucla_bms`, `interfata`, `protocol` și `cod_protocol` sunt disponibile fără schimbarea ID-urilor senzorilor. Energia calculată din Ah rămâne estimată inclusiv în buclă închisă.
 
 ## Contorul AC-in de la vecin
 
@@ -155,4 +160,5 @@ Pentru o notificare separată de **revenire**, folosește tranziția `from: "on"
 
 - [Protocol SRNE Energy Storage Inverter v1.96, §§3–4 și P02/P03/P05/P07/P09/P10 (PDF)](https://github.com/shakthisachintha/SRNE-Hybrid-Inverter-Monitor/blob/edbba96ac91782b1559489a24b7b1d00ab33380f/Resources/SRNE.Solar.Charge.Inverter.MODBUS.Protocol1.96.pdf) — funcții, excepții, scale, semnificația registrelor și ștergerea istoricului.
 - [Manualul familiei HF, §§4.2 și 6.2](https://github.com/krimsonkla/srne_ble_modbus/blob/f514bf7240ae68e9db2e9a17baa9ca668a7a9b01/resources/SRNE_HF_Series_User_Manual.md) și [tabelul de meniuri pentru Easun SMX II 3,6 kW, APP 6.63](https://github.com/suletom/EASUN-ISOLAR-SMX-II-CONTROL/blob/93b6f755dfb6000f4cd92ddf9074e8fcb075aa30/commands.json) — corespondența între meniuri, coduri și registre; nu sunt dovada că orice mod permite scrieri pe APP 6.64. Referința 6.63 este folosită pentru etichete, **nu** pentru conectare prin WiFi.
+- [Implementare SRNE a comenzii `DF02=CC`](https://github.com/timbit123/srne-modbus/blob/2de2d04c3233ae2494eca9d27946c8341fa91d13/modbus.py#L128-L155) cu [MinimalModbus `write_register`, implicit FC16](https://github.com/pyhys/minimalmodbus/blob/785262db5f582f5262ddbe67afa9a192208558fc/minimalmodbus.py#L496-L505). Forma de comandă este documentată; numai recitirea pe aparatul conectat îi confirmă efectul. [Selecții E215/E21B, inclusiv 07 WOW/SRNE](https://github.com/phinix-org/SRNE-inverters-by-modbus-rs485/blob/5c39f8c292a9b7a866ff7f66705347af34fdc9df/include/modules/P07-SettingInverter-User/SR-E200-E221-select.yaml#L199-L243).
 - [Blocurile scurte folosite pe HF2450S80H APP 6.64](app/smx_ii_24v.json), [catalogul panoului](app/panel.py) și [testele](../tests/) fac distincția dintre ce poate fi citit, ce poate fi solicitat și ce invertorul a confirmat efectiv. Testele simulate nu înlocuiesc comparația cu LCD-ul din instalație.

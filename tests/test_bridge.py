@@ -110,7 +110,6 @@ class BridgeTests(unittest.TestCase):
         info = self.enterContext(patch.object(srne, "read_product_info", side_effect=[{}, PROFILE]))
         self.enterContext(patch.object(srne, "read_panel", return_value={}))
         self.enterContext(patch.object(srne, "read_slow", return_value={"bat_nominal_volt_v": 24}))
-        self.enterContext(patch.object(srne, "read_fault_records", return_value=None))
         self.enterContext(patch.object(srne.time, "sleep"))
         self.enterContext(patch.object(self.bridge, "wait_command", return_value=None))
         with self.assertRaises(srne.serial.SerialException):
@@ -180,7 +179,7 @@ class BridgeTests(unittest.TestCase):
         self.mb.write_register.assert_not_called()  # not on Paho's thread
         request = self.bridge.wait_command(0)
         self.mb.read_registers.side_effect = [[0] * 10, [0] * 4 + [1] + [0] * 5]
-        srne.perform_command(self.mb, self.bridge, request, [])
+        srne.perform_command(self.mb, self.bridge, request, None)
         self.mb.write_register.assert_called_once_with(0xE204, 1)
         self.assertIn("verificat prin recitire", self.bridge.last_result)
         self.assertIn("(UTI)", self.bridge.last_result)

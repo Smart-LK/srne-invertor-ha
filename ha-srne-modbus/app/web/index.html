@@ -21,9 +21,13 @@
           <button id="lock-mode" hidden>Revino la R pentru toți</button>
         </div>
       </header>
+      <section id="live-faults" class="fault-warning" role="alert" aria-atomic="true" hidden>
+        <h2>Atenție: erori active pe invertor</h2>
+        <ul id="live-fault-list"></ul>
+      </section>
       <section id="metrics" aria-label="Măsurători și estimări"></section>
       <div class="overview">
-        <strong id="bms-status">Stare buclă BMS necitită</strong>
+        <strong id="bms-status" hidden></strong>
         <small id="mode-help">Panoul pornește în modul citire.</small>
       </div>
       <section
@@ -60,9 +64,10 @@
         </div>
         <div class="section-head">
           <h3>Istoricul invertorului</h3>
-          <p>Ștergerea eliberează memoria de erori, nu înlătură cauza și nu resetează contoarele.</p>
-          <ul id="history"></ul>
+          <p id="history-summary"></p>
+          <p>Poți șterge istoricul, nu erorile active de pe LCD. Rezultatul este verificat prin recitire.</p>
           <button id="clear" disabled>Șterge doar istoricul…</button>
+          <ul id="history"></ul>
         </div>
       </section>
       <section class="sheet" id="energy" hidden>

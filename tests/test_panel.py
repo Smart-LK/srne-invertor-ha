@@ -137,28 +137,21 @@ class PanelTests(unittest.TestCase):
         def record(code, month, day):
             return [code, 24 << 8 | month, day << 8 | 12, 0] + [0] * 12
         mb = Mock(); mb.read_registers.side_effect = [record(21, 11, 5), record(1, 2, 31), record(14, 11, 1)] + [[0] * 16] * 29
-        with patch.object(app.time, "sleep"):
-            history = app.history_state(app.read_fault_records(mb))
+        p10 = app.FaultHistory(mb)
+        history = p10.refresh().state()
         self.assertEqual(history["fault_count"], 3)
         self.assertIn("Ventilator", history["latest_fault_desc"])
         self.assertIsNone(history["fault_history"][-1]["time"])
         mb.read_registers.side_effect = [[0] * 16, None]
-        self.assertEqual(app.history_state(app.read_fault_records(mb)), {})
-        self.assertEqual(app.history_state([]), {"fault_count": 0, "fault_history": []})
+        partial = p10.refresh().state()
+        self.assertNotIn("fault_count", partial); self.assertNotIn("latest_fault_desc", partial)
+        self.assertEqual(partial["fault_history_slots"], 1)
 
-    def test_clear_history_does_not_acknowledge_current_fault_or_clear_energy(self):
-        mb, bridge = Mock(), Mock(); bridge.permits.return_value = True
-        req = app.Request("clear_faults", 1, 0, 100)
-        for ack, after, message in [(True, [], "istoric gol"), (True, None, "neverificată"),
-                                    (True, [{}], "nu este gol"), (False, [], "fără ACK")]:
-            mb.reset_mock(); mb.last_write_error = "fără ACK"; mb.write_register.return_value = ack
-            with patch.object(app, "read_fault_records", return_value=after) as read:
-                self.assertIs(app.perform_command(mb, bridge, req, [{}]), after)
-            mb.write_register.assert_called_once_with(0xDF02, 0xCC)
-            read.assert_called_once_with(mb); self.assertIn(message, bridge.report.call_args.args[0])
-        bridge.permits.return_value = False; mb.reset_mock()
-        app.perform_command(mb, bridge, req, [])
-        mb.write_register.assert_not_called()
+    def test_clear_does_not_start_without_a_live_permission(self):
+        mb, bridge = Mock(), Mock(); bridge.permits.return_value = False
+        app.perform_command(mb, bridge, app.Request("clear_faults", 1, 0, 100), app.FaultHistory(mb))
+        mb.read_registers.assert_not_called(); mb.write_registers.assert_not_called(); mb.write_register.assert_not_called()
+        self.assertIn("nu am scris", bridge.report.call_args.args[0])
 
     def test_service_interlock_even_after_global_opt_in(self):
         bridge, mb = Mock(), Mock(); bridge.permits.return_value = True
