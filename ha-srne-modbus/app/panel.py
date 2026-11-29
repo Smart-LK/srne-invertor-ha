@@ -4,10 +4,9 @@ Menu numbers are LCD identifiers, NOT Modbus addresses. This is a closed
 allowlist; no caller supplies an address or a free-form register value.
 """
 from dataclasses import dataclass
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
-from lcd_parameters import LCD_BY_COMMAND, LCD_PARAMETERS, ON_OFF
+from lcd_parameters import LCD_BY_COMMAND, LCD_FIELD_LEGENDS, LCD_PARAMETERS, ON_OFF
 
 MODEL = "HF2450S80H (Easun ISI Max II 3.6kW/24V)"
 
@@ -140,7 +139,13 @@ def catalog(cfg, data=None):
         rows[s.number] = {"name": s.name, "command": s.command, "field": s.state_key,
                           "unit": "A", "min": 0, "max": cfg[s.ceiling] or 80, "step": 1}
     for s in LCD_PARAMETERS:
-        row = {"name": lcd_name(s.number, s.title), "command": s.command, "field": s.field, "unit": s.unit}
+        row = {"name": lcd_name(s.number, s.title), "field": s.field, "unit": s.unit}
+        if s.number in LCD_FIELD_LEGENDS:
+            row["lcd_legend"] = LCD_FIELD_LEGENDS[s.number]
+        if s.read_only:
+            rows[s.number] = row  # no selector of family codes for an unqualified LCD binding
+            continue
+        row["command"] = s.command
         if reason := s.profile_error(nominal, chemistry):
             row["blocked"] = reason
         if s.options:
@@ -181,15 +186,6 @@ FAULTS = {
     62: "Supracurent raportat de BMS", 63: "Subtensiune raportată de BMS",
     64: "Supratensiune raportată de BMS",
 }
-
-
-def decode_clock(regs):
-    year_month, day_hour, min_sec = regs
-    try:
-        return datetime(2002 + (year_month >> 8), year_month & 255,
-                        day_hour >> 8, day_hour & 255, min_sec >> 8, min_sec & 255)
-    except ValueError:
-        return None
 
 
 def fault_text(code: int) -> str:

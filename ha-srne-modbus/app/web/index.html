@@ -60,6 +60,10 @@
         <div class="section-head">
           <h3>Istoricul invertorului</h3>
           <p id="history-summary"></p>
+          <p>
+            Recitirea nu modifică nimic. Pe aparatul testat, istoricul a rămas neschimbat după cererea de
+            ștergere.
+          </p>
           <button id="history-read" disabled>Recitește istoricul (fără ștergere)</button>
           <button id="clear" disabled>Șterge doar istoricul…</button>
           <ul id="history"></ul>
@@ -70,6 +74,35 @@
           <h2>Contor import energie AC</h2>
           <p class="index" id="import-index">—</p>
           <p id="meter-info"></p>
+        </div>
+        <div class="section-head">
+          <h3>Statisticile invertorului</h3>
+          <p>
+            Șapte zile încheiate, apoi contorul de azi. Zilele sunt relative la invertor, nu la calendarul
+            PC-ului.
+          </p>
+          <label
+            >Serie
+            <select id="week-series">
+              <option value="pv_energy" data-unit="kWh" data-today="pv_energy_today_kwh">Producție PV</option>
+              <option value="bat_chg" data-unit="Ah" data-today="battery_charge_today_ah">
+                Încărcare acumulator
+              </option>
+              <option value="bat_dischg" data-unit="Ah" data-today="battery_discharge_today_ah">
+                Descărcare acumulator
+              </option>
+              <option value="grid_charge" data-unit="Ah" data-today="grid_charge_today_ah">
+                Încărcare acumulator din rețea
+              </option>
+              <option value="load_energy" data-unit="kWh" data-today="load_energy_today_kwh">
+                Consum sarcină
+              </option>
+              <option value="grid_load" data-unit="kWh" data-today="grid_load_today_kwh">
+                Consum sarcină din rețea
+              </option>
+            </select>
+          </label>
+          <ol id="week-values" aria-label="Valori zilnice"></ol>
         </div>
         <div class="section-head">
           <h3>Contoare</h3>
@@ -85,7 +118,7 @@
         <div class="section-head">
           <p class="eyebrow">COPIE LOCALĂ · CSV</p>
           <h2>Export și import setări</h2>
-          <p>CSV UTF-8 · separator ; · câmp gol = necitit</p>
+          <p>CSV al panoului HA (nu iPower) · separator ; · câmp gol = necitit</p>
           <button id="csv-export" disabled>Descarcă setările CSV</button>
         </div>
         <div class="section-head">

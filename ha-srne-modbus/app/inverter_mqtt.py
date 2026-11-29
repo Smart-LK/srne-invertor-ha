@@ -35,9 +35,10 @@ from fault_history import FaultHistory
 from grid_meter import GridImportMeter, counter32
 from lcd_parameters import LCD_BY_COMMAND, LCD_BY_NUMBER, LCDParameter, PACK_TYPES, REMOTE_NUMERIC_MENUS
 from panel import (BY_COMMAND, CURRENT_LIMITS, LIMIT_BY_COMMAND, MODEL, ON_OFF, PANEL_COMMANDS, SETTINGS,
-                   SETTINGS_BY_COMMAND, active_faults, catalog, complete_faults, decode_clock, supported_profile)
+                   SETTINGS_BY_COMMAND, active_faults, catalog, complete_faults, supported_profile)
 from panel_session import EDIT_SECONDS, PanelSession
 from panel_web import start_ingress
+from rtc import BASE_REQUIRED, YEAR_BASES, decode_clock, encode_clock, known_base
 from setting_result import SettingResult
 
 # --- Config -------------------------------------------------------------------
@@ -61,6 +62,7 @@ DEFAULTS = {
     "read_only":           True,  # MQTT commands disabled by default; admin web unlock is local
     "write_lock":          False,  # optional absolute FC03-only policy, including Ingress
     "energy_voltage_mode": "interval",
+    "rtc_year_mode":       "unconfirmed",
     "allow_service_commands": False,
     "mqtt_write_allowlist": DEFAULT_MQTT_TARGETS,
     "write_limit_total_a": 0,
@@ -89,6 +91,8 @@ def load_config(options_path="/data/options.json") -> dict:
         raise ValueError("write_lock sau energy_voltage_mode invalid")
     if not isinstance(cfg["allow_service_commands"], bool):
         raise ValueError("allow_service_commands trebuie să fie true sau false")
+    if not isinstance(cfg["rtc_year_mode"], str) or cfg["rtc_year_mode"] not in YEAR_BASES:
+        raise ValueError("rtc_year_mode: alege unconfirmed, base_2002 sau base_2000.")
     menus = cfg["mqtt_write_allowlist"]
     if (not isinstance(menus, list) or any(not isinstance(n, str) or n not in MQTT_TARGET.values() for n in menus)
             or len(menus) != len(set(menus))):
@@ -265,12 +269,14 @@ class ModbusRTU:
         ack = frame[:6]
         return self._write(frame, ack + struct.pack("<H", _crc16(ack)))
 
-    def read_rtc(self) -> datetime | None:
-        r = self.read_registers(0x020C, 3)
-        return decode_clock(r) if r else None
+    def read_rtc(self, base) -> datetime | None:
+        stamp = decode_clock(self.read_registers(0x020C, 3), base)
+        return stamp.when if stamp else None
 
-    def sync_rtc(self, permitted) -> str:
-        inv = self.read_rtc()
+    def sync_rtc(self, permitted, base=None) -> str:
+        if not known_base(base):
+            return BASE_REQUIRED
+        inv = self.read_rtc(base)
         now = datetime.now()
         if inv is None:
             return "Ceas necitit; nu am scris nimic."
@@ -278,17 +284,21 @@ class ModbusRTU:
             return "Ceasul diferă cu cel mult un minut; nu a fost necesară o scriere."
         if not permitted():
             return "Comandă expirată; ceasul nu a fost scris."
-        if not self._write_rtc(now):
+        if not self._write_rtc(now, base):
             return f"Ceas neconfirmat: {self.last_write_error}"
-        observed = self.read_rtc()
+        observed = self.read_rtc(base)
         if observed and abs((datetime.now() - observed).total_seconds()) <= 60:
             return f"Ceas verificat prin recitire: {observed.isoformat(sep=' ')}"
         return "ACK primit, dar ora nu a fost confirmată prin recitire."
 
-    def _write_rtc(self, dt: datetime) -> bool:
-        yy = dt.year - 2002
-        return self.write_registers(0x020C, [
-            (yy<<8)|dt.month, (dt.day<<8)|dt.hour, (dt.minute<<8)|dt.second])
+    def _write_rtc(self, dt: datetime, base) -> bool:
+        try:
+            words = encode_clock(dt, base)
+        except ValueError as exc:
+            self.last_write_error = str(exc)
+            return False
+        return self.write_registers(0x020C, words)
+
 
 # --- Enums --------------------------------------------------------------------
 
@@ -360,12 +370,16 @@ def parse_p02_ac_v196(regs: list) -> dict:
     }
 
 
-def parse_p02_old_temps(regs: list) -> dict:
+def parse_p02_old_temps(regs: list, year_base=None) -> dict:
     """P02 0x0204 x 31. SINGURUL mod de citire temperaturi pe HF2450S80H."""
     def r(a): return regs[a-0x0204] if 0<=a-0x0204<len(regs) else 0
-    rtc = decode_clock([r(0x020C), r(0x020D), r(0x020E)])
+    clock_words = regs[8:11]  # 020C–020E within the 0204 frame
+    rtc = decode_clock(clock_words, year_base)
     return {
-        "rtc_datetime":     rtc.isoformat() if rtc else None,
+        "rtc_datetime": rtc.when.isoformat() if rtc and rtc.when else None,
+        "rtc_raw_time": rtc.raw_label if rtc else None,
+        "rtc_day": rtc.day_key if rtc else None,
+        "rtc_words": clock_words if len(clock_words) == 3 else None,
         "temp_dc_side":     round(_s16(r(0x0220))*0.1, 1),
         "temp_ac_side":     round(_s16(r(0x0221))*0.1, 1),
         "temp_transformer": round(_s16(r(0x0222))*0.1, 1),
@@ -388,22 +402,10 @@ def parse_f034(regs: list) -> dict:
     return result
 
 
-def parse_f000_history(regs: list) -> dict:
-    def r(i): return regs[i] if i<len(regs) else 0
-    result={}; labels=["yesterday","2d_ago","3d_ago","4d_ago","5d_ago","6d_ago","7d_ago"]
-    for i,lbl in enumerate(labels):
-        result[f"pv_energy_{lbl}_kwh"] = round(r(i)*0.1, 1)
-        result[f"bat_chg_{lbl}_ah"]    = r(7+i)
-        result[f"bat_dischg_{lbl}_ah"] = r(14+i)
-    return result
-
-
-def parse_f01c_history(regs: list) -> dict:
-    def r(i): return regs[i] if i<len(regs) else 0
-    result={}; labels=["yesterday","2d_ago","3d_ago","4d_ago","5d_ago","6d_ago","7d_ago"]
-    for i,lbl in enumerate(labels):
-        result[f"load_energy_{lbl}_kwh"] = round(r(i)*0.1, 1)
-    return result
+# Relative days, not PC calendar dates. Keep the existing MQTT key names.
+WEEK_DAYS = ("yesterday", "2d_ago", "3d_ago", "4d_ago", "5d_ago", "6d_ago", "7d_ago")
+WEEK_SERIES = (("pv_energy", "kwh"), ("bat_chg", "ah"), ("bat_dischg", "ah"),
+               ("grid_charge", "ah"), ("load_energy", "kwh"), ("grid_load", "kwh"))
 
 
 def parse_f03c(regs: list) -> dict:
@@ -516,7 +518,7 @@ def read_product_info(mb: ModbusRTU) -> dict:
 
 # --- Fast poll ----------------------------------------------------------------
 
-def read_fast(mb: ModbusRTU, retry_dc=False) -> dict | None:
+def read_fast(mb: ModbusRTU, retry_dc=False, *, year_base=None) -> dict | None:
     result={"timestamp":datetime.now().isoformat()}
     r=mb.read_registers(*BLOCKS["dc"])
     if r is None and retry_dc:
@@ -530,7 +532,7 @@ def read_fast(mb: ModbusRTU, retry_dc=False) -> dict | None:
         result.update(parse_p02_ac_v196(r)); time.sleep(0.12)
     r=mb.read_registers(*BLOCKS["rtc_temperatures"])
     if r:
-        result.update(parse_p02_old_temps(r))
+        result.update(parse_p02_old_temps(r, year_base))
     codes = r[:4] if r else None
     if not complete_faults(codes):
         # The long block may contain filler. Take the most recent readable
@@ -553,19 +555,19 @@ def read_fast(mb: ModbusRTU, retry_dc=False) -> dict | None:
 # --- Slow poll ----------------------------------------------------------------
 
 def read_slow(mb: ModbusRTU) -> dict:
-    result={}
-    r=mb.read_registers(*BLOCKS["history"])
-    if r:
-        result.update(parse_f000_history(r))
-    time.sleep(0.12)
-    r=mb.read_registers(*BLOCKS["load_history"])
-    if r:
-        result.update(parse_f01c_history(r))
-    time.sleep(0.12)
-    r=mb.read_registers(*BLOCKS["work_total"])
-    if r:
-        result["inv_work_total_h"]=r[0]; result["grid_work_total_h"]=r[1]
-    time.sleep(0.12)
+    result = {}
+    for series, unit in WEEK_SERIES:
+        words = mb.read_registers(*BLOCKS[f"{series}_history"])
+        if words and len(words) == len(WEEK_DAYS):
+            for day, raw in zip(WEEK_DAYS, words):
+                if not _is_unset(raw):
+                    result[f"{series}_{day}_{unit}"] = raw / 10 if unit == "kwh" else raw
+        time.sleep(0.12)
+    hours = mb.read_registers(*BLOCKS["work_total"])
+    if hours and len(hours) == 2:
+        for key, raw in zip(("inv_work_total_h", "grid_work_total_h"), hours):
+            if not _is_unset(raw):
+                result[key] = raw  # F04A/F04B are hours, not tenths
     return result
 
 
@@ -862,6 +864,9 @@ def publish_discovery(client, cfg: dict, pi: dict, bms_link="unknown", *, batter
         elif key == "clear_faults":
             has_history = "(value_json.get('fault_count') is number and value_json.fault_count > 0 and not value_json.get('fault_clear_held'))"
             access = {"device": common["device"], **menu_availability(has_history)}
+        elif key == "sync_clock":
+            # rtc_datetime exists only for a valid RTC and an explicitly chosen base.
+            access = {"device": common["device"], **menu_availability("value_json.get('rtc_datetime')")}
         else:
             access = {"device": common["device"], **menu_availability("true")}
         button = {**access, "name":name,"unique_id":f"srne_btn_{key}","command_topic":f"{cmd}/{key}",
@@ -878,6 +883,8 @@ def command_value(key, payload, cfg, *, source="mqtt"):
         raise ValueError("Comenzile de service sunt blocate în configurare")
     if source == "mqtt" and MQTT_TARGET.get(key) not in cfg["mqtt_write_allowlist"]:
         raise ValueError("Comanda nu este autorizată în mqtt_write_allowlist.")
+    if key == "sync_clock" and YEAR_BASES[cfg["rtc_year_mode"]] is None:
+        raise ValueError(BASE_REQUIRED)
     if setting := LCD_BY_COMMAND.get(key):
         if source == "panel" or (source in ("csv", "mqtt") and setting.number in REMOTE_NUMERIC_MENUS):
             return setting.decode(payload)
@@ -906,11 +913,11 @@ class Request:
 
 
 def read_setting(mb, register):
-    # Use the same short blocks that work during polling, not an untested
-    # read spanning reserved registers or a value cached from an earlier poll.
+    # Read the word again, never a cached state. The current limits and
+    # E022/E023 accept isolated iPower reads; other settings reuse poll blocks.
     if register in (0xE215, 0xE21B):
         return read_bms_menu(mb, "32" if register == 0xE215 else "33", BLOCKS).raw
-    if register in (0xE022, 0xE023):
+    if register in (0xE20A, 0xE205, 0xE001, 0xE022, 0xE023):
         regs = mb.read_registers(register, 1)
         return regs[0] if regs and len(regs) == 1 else None
     for block in ("battery_model", "battery_voltages", "battery_timers", "inverter_output", "inverter_charging"):
@@ -925,6 +932,8 @@ def change_setting(mb, setting, target, permitted, expected=None, chemistry=None
     compared_at = "previzualizare" if source == "csv" else "ultima citire"
     reg = setting.register
     display = setting.display
+    if isinstance(setting, LCDParameter) and setting.read_only:
+        return SettingResult("blocked", f"Meniu {setting.number}: numai citire pe acest profil; nu am scris.")
     if isinstance(setting, LCDParameter) and setting.needs_pack:
         model = mb.read_registers(*BLOCKS["battery_model"])
         nominal, kind = model[3:5] if model and len(model) == 5 else (None, None)
@@ -947,8 +956,9 @@ def change_setting(mb, setting, target, permitted, expected=None, chemistry=None
     exception = mb.last_write_exception if not ack else None
     observed = read_setting(mb, reg)  # also after missing ACK: the write may have taken effect
     if ack and observed == target:
-        return SettingResult("applied", f"Meniu {setting.number}: verificat prin recitire — {display(target)}.",
-                             current, observed, True)
+        message = (f"Meniu 07: {display(observed)} la recitirea imediată E20A; păstrarea limitei nu este confirmată."
+                   if setting.number == "07" else f"Meniu {setting.number}: verificat prin recitire — {display(observed)}.")
+        return SettingResult("applied", message, current, observed, True)
     if observed is None or _is_unset(observed):
         actual = "necunoscută"
     elif setting.physical(observed) is not None:
@@ -983,7 +993,7 @@ def perform_command(mb, bridge, request, history):
     if key == "clear_faults":
         message = history.clear(permitted, bridge.report)
     elif key == "sync_clock":
-        message = mb.sync_rtc(permitted)
+        message = mb.sync_rtc(permitted, YEAR_BASES[bridge.cfg["rtc_year_mode"]])
     else:
         if key == "equalize":
             battery = mb.read_registers(*BLOCKS["battery_model"])
@@ -1296,17 +1306,19 @@ class MqttBridge:
 def poll_session(mb, bridge, cfg):
     product_info = None
     slow_data = {}
+    slow_day = None
     battery_energy = BatteryEnergy()
     grid_meter = GridImportMeter()
     backup = BackupSupply()
-    history = FaultHistory(mb)
+    year_base = YEAR_BASES[cfg["rtc_year_mode"]]
+    history = FaultHistory(mb, year_base)
     next_slow = next_fault = 0
     thresholds, refresh_lcd = {}, False
     previous_codes = previous_bms_status = None
 
     while True:
         start = time.monotonic()
-        data = read_fast(mb, retry_dc=product_info is not None)
+        data = read_fast(mb, retry_dc=product_info is not None, year_base=year_base)
         if data is None:
             raise serial.SerialException("Fără date FC03 la 0x0100; verifică portul USB-B, adresa și masterul unic")
         logging.info("FC03 OK: SOC=%s%% Vbat=%s V, PV=%s V", data["battery_soc"],
@@ -1320,6 +1332,13 @@ def poll_session(mb, bridge, cfg):
             logging.warning("Serie necitită (0x0035): amân discovery, reîncerc; continui telemetria.")
 
         data.update(product_info)
+        data["rtc_year_base"] = year_base
+        day = data.get("rtc_day")
+        if day and day != slow_day:
+            # The seven relative slots moved. Don't label yesterday's cached
+            # values as today's history while the next slow read is pending.
+            slow_data = {}
+            next_slow = 0
         data.update(slow_data)
         data.update(read_panel(mb))
         # Replace, never merge, the last P05 snapshot. In R/W external LCD/BMS
@@ -1355,6 +1374,7 @@ def poll_session(mb, bridge, cfg):
         # Optional history and settings must not delay the first live sample.
         if start >= next_slow:
             slow_data = read_slow(mb)
+            slow_day = day
             if not editing:
                 thresholds = read_lcd_thresholds(mb, data)
             delay = cfg["slow_poll_interval"]
@@ -1411,7 +1431,7 @@ def main():
     cfg = load_config()
     logging.basicConfig(level=cfg["log_level"], stream=sys.stdout,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    logging.info("SRNE Invertor Modbus v3.6.0 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
+    logging.info("SRNE Invertor Modbus v3.6.3 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
                  cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], cfg["read_only"], cfg["write_lock"], cfg["mqtt_topic_prefix"])
     mb = ModbusRTU(cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], read_only=cfg["write_lock"], write_guard=deny_write)
     bridge = MqttBridge(cfg)

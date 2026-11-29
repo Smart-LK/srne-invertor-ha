@@ -107,7 +107,7 @@ class MeterTests(unittest.TestCase):
         self.meter = GridImportMeter(self.directory)
         self.now = 100000.0
         self.data = dict(
-            PROFILE, timestamp="2026-11-29T10:29:49", rtc_datetime="2026-11-29T10:29:49", battery_v_ref_v=27.9
+            PROFILE, timestamp="2026-11-29T10:29:49", rtc_day="24-11-29", battery_v_ref_v=27.9
         )
 
     def sample(self, words, **fields):
@@ -139,16 +139,16 @@ class MeterTests(unittest.TestCase):
         self.meter = GridImportMeter(self.directory)
 
         def day(date, ah, kwh):
-            d = self.data | {"rtc_datetime": date, "grid_charge_today_ah": ah, "grid_load_today_kwh": kwh}
+            d = self.data | {"rtc_day": date, "grid_charge_today_ah": ah, "grid_load_today_kwh": kwh}
             self.now += 1800
             self.meter.apply(d, Mock(side_effect=AssertionError("must stay on daily counters")), now=self.now)
             return d.get("neighbor_import_total_kwh")
 
-        self.assertEqual(day("2026-11-29", 20, 6.5), 1)
+        self.assertEqual(day("24-11-29", 20, 6.5), 1)
         self.assertIsNone(day(None, 22, 7))
-        self.assertEqual(day("2026-11-30", 1, 0.3), 1)
-        self.assertEqual(day("2026-11-30", 3, 0.8), 1.556)
-        self.assertIsNone(day("2026-11-28", 22, 7))
+        self.assertEqual(day("24-11-30", 1, 0.3), 1)
+        self.assertEqual(day("24-11-30", 3, 0.8), 1.556)
+        self.assertIsNone(day("24-11-28", 22, 7))
 
     def test_regression_missing_or_corrupt_index_never_create_spike(self):
         self.sample([100, 0, 500, 0])
@@ -170,7 +170,7 @@ class MeterTests(unittest.TestCase):
         self.assertNotIn("neighbor_import_total_kwh", d)
         self.assertNotIn(
             "neighbor_import_total_kwh",
-            self.sample(None, rtc_datetime=None, grid_charge_today_ah=0, grid_load_today_kwh=2),
+            self.sample(None, rtc_day=None, grid_charge_today_ah=0, grid_load_today_kwh=2),
         )
         self.assertFalse(list(self.directory.iterdir()))
         # First valid response was zero, then the inverter reports a large pre-existing total.

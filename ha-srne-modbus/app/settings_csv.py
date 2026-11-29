@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
-from lcd_parameters import REMOTE_NUMERIC_MENUS, LCD_BY_NUMBER
+from lcd_parameters import REMOTE_NUMERIC_MENUS, LCD_BY_NUMBER, LCD_FIELD_LEGENDS
 from panel import CURRENT_LIMITS, MODEL, RTC_TITLE, SETTINGS, lcd_name, supported_profile
 
 HEADER = ["Meniu LCD", "Nume meniu", "Valoare actuală din invertor", "Explicația valorii", "Opțiuni posibile"]
@@ -46,10 +46,9 @@ EXPLANATIONS = {
     "35": "Pragul de tensiune pentru revenire după protecția la subtensiune.",
     "37": "Pragul de tensiune pentru revenire din menținere la încărcarea boost.",
     "38": "Tensiunea AC țintă la ieșirea invertorului, nu tensiunea măsurată la intrarea AC.",
-    "39": "Data și ora citite din ceasul invertorului.",
 }
 LIMIT_MEANINGS = {
-    "07": "Curentul maxim de încărcare a acumulatorului din toate sursele, în amperi.",
+    "07": "Limita totală raportată de E20A la sondaj, în amperi; nu este curentul instantaneu și nici o confirmare a păstrării unei comenzi.",
     "28": "Limita de încărcare a acumulatorului din AC, în amperi pe partea acumulatorului, nu pe cablul de 230 V.",
     "36": "Limita de încărcare a acumulatorului din panouri, în amperi, nu curentul stringului PV.",
 }
@@ -102,23 +101,34 @@ def fields(nr, data, cfg):
             "Necitit" if value is None else LIMIT_MEANINGS[nr],
             f"Manual: 0–{cap or 80} A, pas 1 A; CSV: {options}",
         ]
-    setting = LCD_BY_NUMBER.get(nr)
-    name, key, unit = (setting.title, setting.field, setting.unit) if setting else (RTC_TITLE, "rtc_datetime", "")
+    if nr == "39":
+        value = data.get("rtc_datetime") or data.get("rtc_raw_time") or ""
+        base = data.get("rtc_year_base")
+        desc = f"RTC: an = {base} + YY (baza aleasă)." if base else "RTC: an calendaristic neconfirmat."
+        if words := data.get("rtc_words"):
+            desc += " 020C–020E: " + " / ".join(f"{w:04X}" for w in words)
+        return [nr, RTC_TITLE, value, desc, "Nu se importă din CSV"]
+    setting = LCD_BY_NUMBER[nr]
+    name, key, unit = setting.title, setting.field, setting.unit
     value = data.get(key)
-    if setting and setting.options:
+    if nr in LCD_FIELD_LEGENDS:
+        options = "LCD raportat: " + LCD_FIELD_LEGENDS[nr]
+    elif setting.options:
         options = " | ".join(setting.options.values())
-    elif setting:
-        options = f"{setting.minimum:g}–{setting.request_max(data.get('bat_type_code')):g} {unit}, pas {setting.step:g}"
     else:
-        options = "Dată și oră RTC"
-    if nr not in REMOTE_NUMERIC_MENUS:
+        options = f"{setting.minimum:g}–{setting.request_max(data.get('bat_type_code')):g} {unit}, pas {setting.step:g}"
+    if setting.read_only:
+        options += "; numai citire"
+    elif nr not in REMOTE_NUMERIC_MENUS:
         options += "; numai manual, nu prin CSV"
     if value is None:
         problem = data.get("bms_reads", {}).get(nr, {}).get("problem")
         return [nr, name, "", problem or "Necitit", options]
     if nr in ("08", "16", "32") and " (" in str(value) and value.endswith(")"):
         desc, token = label_parts(value)
-        return [nr, name, token, desc, options]
+        return [nr, name, token, f"E215 · {desc}" if nr == "32" else desc, options]
+    if nr == "33" and data.get("bms_protocol_name"):
+        return [nr, name, str(value), f"Cod {value:02d} · {data['bms_protocol_name']}", options]
     desc = EXPLANATIONS.get(nr, name)
     return [nr, name, str(value), f"{value} {unit} — {desc}" if unit else desc, options]
 
@@ -147,7 +157,10 @@ def preview_csv(text, data, cfg):
     if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Fișierul CSV depășește limita sau nu este text UTF-8.")
     reader = csv.reader(io.StringIO(text.removeprefix("\ufeff"), newline=""), delimiter=";", strict=True)
-    if next(reader, None) != HEADER:
+    header = next(reader, None)
+    if header == ["sequence", "*Address", "Name", "*Value"]:
+        raise ValueError("Export iPower NT: valorile afișate nu sunt un backup HA. Folosește CSV-ul exportat din acest panou.")
+    if header != HEADER:
         raise ValueError("Antet CSV incorect: folosește cele cinci coloane exportate, separate prin «;».")
     meta, requested = {}, {}
     for row in reader:
@@ -180,6 +193,8 @@ def preview_csv(text, data, cfg):
             status = "Valoare lipsă/nesuportată; omis"
         elif desired == actual:
             status = "Identic"
+        elif nr in LCD_BY_NUMBER and LCD_BY_NUMBER[nr].read_only:
+            status = "Numai citire"
         elif nr == "39" or (nr in LCD_BY_NUMBER and nr not in REMOTE_NUMERIC_MENUS):
             status = "Numai manual"
         else:

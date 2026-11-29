@@ -1,6 +1,18 @@
 # LCD 32 „Interfață BMS”: ce citim și cum verificăm
 
-Pe HF2450S80H / APP 6.64, **„Vezi opțiunile LCD” este legenda, nu valoarea citită**. Nu deducem interfața din protocolul 07, din SOC, din cablaj sau din lipsa alarmei 58. Nici „Necitit” nu înseamnă DIS. Pentru a afla ce raportează aparatul nu trebuie să modifici meniul.
+Pe HF2450S80H / APP 6.64, **legenda meniului nu este valoarea citită**. Nu deducem interfața din protocolul 07, din SOC, din cablaj sau din lipsa alarmei 58. Nici „Necitit” nu înseamnă DIS. Pentru a afla ce raportează aparatul nu trebuie să modifici meniul.
+
+**Verificat și cu aplicația oficială:** în cele [două citiri iPower NT prin USB](IPOWER-NT-SMX-II.md), PC-ul a primit `E215 = 0x7FFF`, deși a afișat „Disable” și a exportat `0`. `E20A = 780` (78,0 A) și `E21B = 7` (WOW) coincid cu afișajul. Raportul include cadrele cerere/răspuns, tensiunile, ceasul, statisticile și istoricul. Pentru acest rezultat **nu trebuie repetată captura**.
+
+## Ce a arătat proba fizică din 29 noiembrie (add-on 3.6.0)
+
+| Meniu | Observație | Ce putem spune |
+|---|---|---|
+| 32 | Pe LCD: **SLA / 485**. `E214 × 2` → E215 = **0x7FFF**; `E215 × 1` → **0x7FFF**. | Invertorul a răspuns la ambele cereri, dar niciuna nu dă o selecție validă. Nu este timeout, DIS, SLA sau 485 confirmat. CAN apare în harta de familie, nu în lista observată pe acest LCD. |
+| 33 | `E21B × 1` → **0x0007**. Pe LCD au fost raportate `WoW / Pyl / Sho / PoL / PAC / rdA / Ao6 / olT / Hwd / d19`; grafiile sunt aproximative. | **07 = SRNE/WOW** este protocolul selectat conform registrului. Nu dovedește poziția lui 32. Nu numerotăm opțiunile în această ordine; în special, `d19` nu este o identificare a codului 19. |
+| 07 | La **15:31:16**, E20A brut înainte/cerut/recitit = **380/800/800**; rândul din panou arăta **38 A**. La **15:33:24**, ACK și **380/800/380**. Pe LCD, la o verificare separată, **35 A**, nemodificabil atunci. | La prima comandă s-au recitit 80 A *în acel moment*. La a doua, limita era din nou 38 A și nu s-a modificat la recitire. Orele LCD și ale sondajului nu au fost corelate; nu este o măsurare a curentului efectiv și nu justifică schimbarea scării sau o nouă scriere. |
+
+În [manualul SRNE al unei variante HF 24 V, meniurile 32–33](https://www.srnesolar.com/userfiles/files/2025/03/11/HF%20series_24V_3kW_H_solar%20charge%20inverter_manual_1.1.pdf), **SLA** este utilizarea portului pentru monitorizare PC, nu chimia acumulatorului; alternativa este comunicația BMS. Manualul dă, de exemplu, `PAC`, `RDA`, `AOG`, `OLT`, `HWD`, `WOW`, `PYL`. Este o referință de familie, nu o legătură verificată între fiecare etichetă și un cuvânt brut pe APP 6.64. Nu e necesară parcurgerea sau schimbarea protocoalelor.
 
 ## Întâi: din panoul HA, în R
 
@@ -8,7 +20,7 @@ Deschide **Acumulator → 32_Interfață BMS → Detalii citire FC03** și, sepa
 
 | Meniu | Cererea și interpretarea |
 |---|---|
-| **32** | FC03 `0xE214 × 2`. Contează **al doilea** cuvânt, `0xE215` (57877 zecimal): `0` = DIS, `1` = 485, `2` = CAN. Dacă perechea nu dă un cod valid, se încearcă o singură citire `0xE215 × 1`. |
+| **32** | FC03 `E215 × 1` (57877), ca în iPower. Harta de familie interpretează `0` = BMS dezactivat, `1` = RS485, `2` = CAN, nu lista de pe LCD. `7FFF` / `FFFF` sau un cod necunoscut rămân cuvintele efectiv primite. Numai dacă lipsește cuvântul (excepție, lipsă răspuns sau cadru incomplet) se încearcă o dată `E214 × 2`; contează doar **al doilea** cuvânt. Meniul este **numai pentru citire** chiar și la un cod valid. |
 | **33** | FC03 `0xE21B × 1` (57883), indiferent de rezultatul la 32. Este un protocol selectat, nu interfața și nici o probă că există comunicație. `0` este un cod valid și aici (PACE); `7` = SRNE/WOW. |
 
 Nu se mai cere blocul `0xE214 × 8` peste pozițiile intermediare. Un răspuns `0x02` la un bloc poate însemna că **o adresă din acel bloc** nu este acceptată. Un răspuns `0x7FFF` / `0xFFFF` este un cuvânt primit, dar inutilizabil ca selecție; un alt cod în afara listei rămâne nedecodat. „Fără răspuns FC03 valid” înseamnă că nu avem nici măcar un cuvânt sau o excepție validă. Panoul arată cererea și rezultatul fiecărei încercări; nu păstrează vechea selecție la o citire eșuată și nu permite editarea fără valoare validă. Dacă lipsesc profilul sau datele USB recente, nu pretinde că registrul a refuzat citirea. Aceleași detalii sunt în `bms_reads` din mesajul curent `<prefix>/state`, cheile `32` și `33`, și în jurnal la nivel `DEBUG` (`LCD 32:` / `LCD 33:`).
@@ -27,7 +39,7 @@ Nu se mai cere blocul `0xE214 × 8` peste pozițiile intermediare. Un răspuns `
 
 ## Numai dacă citirea nu se potrivește cu LCD-ul
 
-1. Notează ora și valorile afișate pe **LCD-ul fizic** la 32 și 33, fără să le schimbi. Compară cu același sondaj din panou. De exemplu, `E215 = 0x0001` și LCD `485` ar trebui să dea „RS485 (485)”; dacă coincid, nu este nevoie de altă captură.
+1. Notează ora, limita de la **07** și **selecțiile curente**, nu doar lista de opțiuni, de pe LCD-ul fizic la 32 și 33. Nu le schimba. Compară cu același sondaj din panou. De exemplu, `E215 = 0x0001` și LCD `485` ar trebui să dea „RS485 (485)”; dacă coincid, nu este nevoie de altă captură.
 2. Pentru o a doua observație, oprește add-on-ul și celelalte programe de monitorizare. Mută **numai cablul de monitorizare USB** de la Wyse la PC. Deschide aplicația oficială SRNE **pentru PC**, în vizualizare, pe portul USB-B/COM al invertorului: **9600, 8N1, adresa configurată (uzual 1)**. [Manual HF, §§5.2–5.3](https://github.com/krimsonkla/srne_ble_modbus/blob/f514bf7240ae68e9db2e9a17baa9ca668a7a9b01/resources/SRNE_HF_Series_User_Manual.md#53-usb-communication-port). Lasă legătura JBD–invertor conectată și portul WiFi/SmartESS gol.
 3. Folosește jurnalul de comunicație al aplicației dacă există sau o **captură USB pasivă pe PC** a adaptorului de monitorizare (de exemplu USBPcap/Wireshark pe Windows). Aplicația trebuie să fie **singurul master**: nu deschide simultan COM-ul cu un terminal, `srne_debug.py`, ESPHome sau altă integrare. Doar deschide/reîmprospătează pagina de parametri; nu folosi *Apply/Save*, sincronizare de oră, login de service sau încercări de parolă. Dacă pagina nu arată meniul sau nu face o citire nouă, notează asta; nu forța o scriere.
-4. Sunt suficiente **ora, versiunea aplicației și APP/Boot, LCD 32/33, valoarea de pe PC și perechile scurte cerere/răspuns** de la acea reîmprospătare (slave, funcție, adresă, număr de cuvinte; cuvântul brut/excepția sau lipsa răspunsului). FC03 nu repetă adresa de registru în răspuns, deci păstrează și cererea. Acestea disting o grupare diferită de o valoare nedecodabilă sau de o eroare de afișare. Nu trimite captura completă, serii, identificatori, parole sau trafic de la alte dispozitive. Închide aplicația înainte de a reconecta USB la Wyse și a reporni add-on-ul.
+4. Sunt suficiente **ora, versiunea aplicației și APP/Boot, LCD 07/32/33, valoarea de pe PC și perechile scurte cerere/răspuns** de la acea reîmprospătare (slave, funcție, adresă, număr de cuvinte; cuvântul brut/excepția sau lipsa răspunsului). FC03 nu repetă adresa de registru în răspuns, deci păstrează și cererea. Pentru 07 caută citirea care acoperă `E20A` în același interval cu LCD-ul. Dacă ai deja jurnal JBD, compară separat **limita de încărcare permisă** la aceeași oră, nu curentul măsurat. Nu repeta cererea de 80 A. Aceste observații disting o grupare diferită de o valoare nedecodabilă sau de o eroare de afișare. Nu trimite captura completă, serii, identificatori, parole sau trafic de la alte dispozitive. Închide aplicația înainte de a reconecta USB la Wyse și a reporni add-on-ul.

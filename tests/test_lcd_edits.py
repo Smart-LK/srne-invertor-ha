@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ha-srne-modbus" / 
 import inverter_mqtt as app
 import settings_csv as csv_io
 from lcd_parameters import LCD_BY_NUMBER
-from panel import CURRENT_LIMITS, catalog
+from panel import CURRENT_LIMITS, LIMIT_BY_COMMAND, catalog
 
 PROFILE = dict(serial_number="SIMULATED", model_code=21, fw_app_version=6.64, fw_boot_version=2.01)
 PACK = dict(bat_nominal_volt_v=24, bat_type_code=9, bms_link="configured")
@@ -31,6 +31,70 @@ class RegisterImage:
 
 
 class ManualLCDTests(unittest.TestCase):
+    def test_field_07_immediate_receipt_is_not_a_persistent_limit_or_the_lcd_reading(self):
+        setting = LIMIT_BY_COMMAND["total_charge_limit"]
+        mb = RegisterImage({0xE20A: 380})
+        first = app.change_setting(mb, setting, 800, lambda: True)
+        self.assertEqual((first.status, first.before, first.after, first.ack), ("applied", 380, 800, True))
+        self.assertIn("80 A la recitirea imediată", first.message)
+
+        # The physical LCD separately showed 35 A. Do not change the scale,
+        # synthesize that value, or reassert 80 A after a normal FC03 poll.
+        mb.words[0xE20A] = 380
+        self.assertEqual(app.read_panel(mb)["max_chg_current_a"], 38)
+        self.assertEqual([f for f in mb.frames if f[0] != 3], [(6, 0xE20A, 800)])
+        mb.write_register = Mock(return_value=True)  # second operator request: ACK without a change
+        second = app.change_setting(mb, setting, 800, lambda: True)
+        self.assertEqual((second.status, second.before, second.after, second.ack), ("unchanged", 380, 380, True))
+        self.assertIn("cerut: 80 A; recitit: 38 A", second.message)
+        mb.write_register.assert_called_once_with(0xE20A, 800)
+
+    def test_observed_lcd_legend_is_not_a_modbus_value_or_a_write_target(self):
+        mb = RegisterImage({0xE215: 0x7FFF, 0xE21B: 7})
+        sample = PROFILE | app.read_bms_state(mb, app.BLOCKS, [0] * 4)
+        self.assertEqual(mb.frames, [(3, 0xE215, 1), (3, 0xE21B, 1)])
+        self.assertEqual((sample["bms_link"], sample["bms_protocol_name"]), ("unknown", "SRNE/WOW"))
+        with patch.object(app.mqtt, "Client"):
+            bridge = app.MqttBridge(app.DEFAULTS)
+        bridge.client.is_connected.return_value = True
+        bridge.publish(sample, PROFILE)
+        token = bridge.set_access(True)["token"]
+        self.addCleanup(bridge.set_access, False)
+        rows = {r["number"]: r for group in bridge.snapshot(token)["menu"].values() for r in group}
+        self.assertIn("SLA / 485", rows["32"]["lcd_legend"])
+        self.assertNotIn("options", rows["32"])
+        self.assertNotIn("command", rows["32"])
+        with self.assertRaises(ValueError):
+            bridge.submit_panel("lcd_32", "RS485 (485)", token)
+        self.assertIsNone(bridge.wait_command(0))
+        self.assertIn("Transcriere aproximativă", rows["33"]["lcd_legend"])
+        with self.assertRaises(ValueError):
+            bridge.submit_panel("lcd_33", "d19", token)
+        bus = csv_io.fields("32", sample, app.DEFAULTS)
+        self.assertEqual(bus[2:4], ["", "Valoare indisponibilă (0x7FFF)"])
+        self.assertIn("SLA / 485", bus[4])
+        self.assertNotIn("CAN", bus[4])
+        self.assertEqual(csv_io.fields("33", sample, app.DEFAULTS)[2:4], ["7", "Cod 07 · SRNE/WOW"])
+        # A valid E215 (including zero) on another unit remains diagnostic;
+        # neither its family word nor a transcribed token authorizes a write.
+        for code in (0, 1, 2):
+            observed = app.provenance(code, 7, [0] * 4)
+            row = next(r for r in catalog(app.DEFAULTS, observed)["Acumulator"] if r["number"] == "32")
+            self.assertNotIn("command", row)
+            self.assertNotIn("options", row)
+            self.assertEqual(observed["bms_interface_code"], code)
+            mb = RegisterImage({0xE215: code})
+            self.assertEqual(app.change_setting(mb, LCD_BY_NUMBER["32"], 1, lambda: True).status, "blocked")
+            self.assertEqual(mb.frames, [])
+        readable = PROFILE | app.provenance(1, 7, [0] * 4)
+        text = csv_io.export_csv(readable, app.DEFAULTS).decode("utf-8-sig").replace(";485;", ";SLA;")
+        plan, changes = csv_io.preview_csv(text, readable, app.DEFAULTS)
+        self.assertEqual(next(r for r in plan["rows"] if r["number"] == "32")["status"], "Numai citire")
+        self.assertNotIn("32", changes)
+        for label in ("SLA", "485", "RS485 (485)", "CAN (CAN)", "Dezactivat (DIS)"):
+            with self.assertRaises(ValueError):
+                app.command_value("lcd_32", label, app.DEFAULTS, source="panel")
+
     def test_each_added_menu_reads_the_address_it_writes_and_decodes_real_units(self):
         # LCD, address, FC03 before, operator input, FC06 target. LF09 field values, not setpoint advice.
         cases = [
@@ -41,11 +105,11 @@ class ManualLCDTests(unittest.TestCase):
             ("14", 0xE00C, 120, "24.2", 121), ("15", 0xE00E, 119, "24", 120),
             ("16", 0xE206, 0, "Activat (ENA)", 1), ("17", 0xE007, 144, "29.2", 146),
             ("18", 0xE011, 120, "125", 125), ("19", 0xE023, 240, "245", 245),
-            ("20", 0xE013, 30, "0", 0), ("32", 0xE215, 1, "CAN (CAN)", 2),
+            ("20", 0xE013, 30, "0", 0),
             ("33", 0xE21B, 7, "8", 8), ("35", 0xE00B, 122, "25", 125),
             ("37", 0xE00A, 135, "27.2", 136), ("38", 0xE208, 2300, "220", 2200),
         ]
-        self.assertEqual(set(LCD_BY_NUMBER), {c[0] for c in cases})
+        self.assertEqual(set(LCD_BY_NUMBER), {c[0] for c in cases} | {"32"})
         for number, address, before, payload, word in cases:
             with self.subTest(lcd=number):
                 mb = RegisterImage({address: before})

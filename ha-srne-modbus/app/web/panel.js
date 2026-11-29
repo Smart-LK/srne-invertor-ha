@@ -8,6 +8,7 @@ const el = (tag, text, cls) => {
 };
 const fmt = (v, unit = "") =>
   v == null ? "Necitit" : `${typeof v === "number" ? v.toLocaleString("ro-RO") : v}${unit ? " " + unit : ""}`;
+const hexWords = (words) => words?.map((w) => w.toString(16).toUpperCase().padStart(4, "0")).join(" / ");
 let snapshot = { data: {}, menu: {}, writable: false },
   group = null,
   menuSignature = "",
@@ -67,6 +68,7 @@ function showTab(name) {
   $("energy").hidden = name !== "Energie";
   $("transfer").hidden = name !== "Setări CSV";
   $("group").textContent = name;
+  if (name === "Energie") renderWeek();
   rows.clear();
   $("rows").replaceChildren();
   for (const item of snapshot.menu[name] || []) {
@@ -82,6 +84,21 @@ function showTab(name) {
       r.diagnostic.append(el("summary", "Detalii citire FC03"), r.trace);
       label.append(r.diagnostic);
     }
+    if (item.lcd_legend || item.options) {
+      const legend = el("details");
+      if (item.lcd_legend) {
+        legend.append(el("summary", "Opțiuni raportate pe LCD"), el("p", item.lcd_legend));
+      } else {
+        const list = el("ul");
+        for (const opt of item.options) list.append(el("li", opt));
+        legend.append(el("summary", "Vezi opțiunile LCD"), list);
+      }
+      label.append(legend);
+    }
+    if (item.number === "07") {
+      r.pollTime = el("small", null, "note");
+      label.append(r.pollTime);
+    }
     if (item.command) {
       const controls = el("div", null, "row-controls"),
         button = el("button", "Aplică…");
@@ -94,12 +111,6 @@ function showTab(name) {
           option.disabled = item.disabled_options?.includes(opt) || false;
           input.append(option);
         }
-        // The LCD legend is browsable even in the default read-only mode.
-        const legend = el("details"),
-          list = el("ul");
-        for (const opt of item.options) list.append(el("li", opt));
-        legend.append(el("summary", "Vezi opțiunile LCD"), list);
-        label.append(legend);
       } else {
         input = el("input");
         if (item.step < 1) {
@@ -126,13 +137,20 @@ function showTab(name) {
           `Modifici ${item.name}?\n${current.textContent} → ${input.value} ${item.unit || ""}` +
             (item.number === "08"
               ? "\nSchimbarea profilului poate modifica pragurile acumulatorului."
-              : ["32", "33"].includes(item.number)
+              : item.number === "33"
                 ? "\nSchimbarea poate întrerupe comunicația BMS."
                 : ""),
         );
     } else if (item.number === "39") {
+      r.clockInfo = el("small", null, "note");
+      label.append(r.clockInfo);
       const button = el("button", "Sincronizează ceasul…");
-      button.onclick = () => send("sync_clock", "1", "Sincronizezi ceasul invertorului cu ora add-on-ului?");
+      button.onclick = () =>
+        send(
+          "sync_clock",
+          "1",
+          `Înlocuiești ora RTC ${snapshot.data.rtc_datetime} (baza aleasă: ${snapshot.data.rtc_year_base}) cu ora add-on-ului?`,
+        );
       row.append(button);
       r.sync = button;
     } else row.append(el("small", "Doar afișare", "note"));
@@ -149,9 +167,19 @@ function updateRow(r) {
   const unknown = d.panel_unknown?.[item.number];
   current.textContent =
     value == null && unknown != null ? `Cod necunoscut: ${unknown}` : fmt(value, item.unit);
+  if (r.pollTime) {
+    // timestamp is the start of this poll. It may still PRECEDE the receipt
+    // while the post-command poll is in flight; never infer a rollback here.
+    r.pollTime.textContent =
+      value != null && d.timestamp
+        ? `Limita E20A · sondaj ${d.timestamp.slice(0, 19).replace("T", " ")}. Curent baterie măsurat separat (0102): ${fmt(d.battery_current, "A")}.`
+        : "";
+  }
   if (r.diagnostic) {
     const read = d.bms_reads?.[item.number];
     r.trace.textContent = read?.trace || "";
+    if (item.number === "32" && read?.raw === 0x7fff)
+      r.trace.textContent += " · iPower afișează «Disable» pentru acest cuvânt; nu confirmă SLA sau 485.";
     r.diagnostic.hidden = !read;
     if (value == null)
       current.textContent =
@@ -162,9 +190,21 @@ function updateRow(r) {
             ? "Profil neidentificat sau nesuportat"
             : "În așteptarea citirii");
   }
+  if (item.number === "32" && value != null) current.textContent = `E215 · ${value}`;
   if (item.number === "33" && Number.isInteger(value))
     current.textContent = `Cod ${String(value).padStart(2, "0")}${d.bms_protocol_name && !d.bms_protocol_name.startsWith("protocol ") ? " · " + d.bms_protocol_name : ""}`;
-  if (r.sync) r.sync.disabled = !snapshot.writable || value == null;
+  if (r.sync) {
+    const raw = hexWords(d.rtc_words);
+    r.sync.disabled = !snapshot.writable || !d.rtc_datetime;
+    if (!d.rtc_datetime && d.rtc_raw_time) current.textContent = d.rtc_raw_time;
+    if (raw && !d.rtc_raw_time) current.textContent = "Dată RTC nevalidă";
+    let note = d.rtc_year_base ? `Bază aleasă: ${d.rtc_year_base} + YY.` : "An calendaristic neconfirmat.";
+    if (d.rtc_raw_time && !d.rtc_year_base) {
+      const yy = d.rtc_words[0] >> 8;
+      note += ` Compară cu anul de pe LCD 39: ${2002 + yy} cu baza 2002 sau ${2000 + yy} cu baza 2000 (iPower). Nu sincroniza pentru probă.`;
+    }
+    r.clockInfo.textContent = raw ? `020C–020E: ${raw} · ${note}` : "";
+  }
   if (!input) return;
   const reason =
     item.blocked ||
@@ -192,6 +232,32 @@ function updateRow(r) {
       ? `${fmt(Number(input.min))}–${fmt(Number(input.max), item.unit)} · pas ${fmt(item.step)}${input.inputMode === "decimal" ? " · punct sau virgulă" : ""}`
       : "");
 }
+
+function renderWeek() {
+  const series = $("week-series").selectedOptions[0];
+  const { unit, today } = series.dataset;
+  const days = Array.from({ length: 8 }, (_, i) => {
+    const ago = 7 - i;
+    const label = ago === 0 ? "Azi" : ago === 1 ? "Ieri" : `Acum ${ago} zile`;
+    const key =
+      ago === 0 ? today : `${series.value}_${ago === 1 ? "yesterday" : `${ago}d_ago`}_${unit.toLowerCase()}`;
+    return [label, snapshot.data[key]];
+  });
+  const max = Math.max(1, ...days.map(([, value]) => value ?? 0));
+  $("week-values").replaceChildren(
+    ...days.map(([label, value]) => {
+      const row = el("li");
+      const bar = el("meter");
+      bar.max = max;
+      bar.value = value ?? 0;
+      bar.hidden = value == null;
+      bar.setAttribute("aria-hidden", "true");
+      row.append(el("span", label), bar, el("strong", fmt(value, unit)));
+      return row;
+    }),
+  );
+}
+$("week-series").onchange = renderWeek;
 
 function duration(seconds) {
   if (seconds == null) return "durată necunoscută";
@@ -293,12 +359,18 @@ function render() {
     : d.fault_count == null
       ? `Citire incompletă: ${d.fault_history_slots}/${d.fault_history_capacity} poziții lizibile.`
       : `Înregistrări: ${d.fault_count} · ${d.fault_history_slots} poziții verificate.`;
+  if (history?.length)
+    $("history-summary").textContent += d.rtc_year_base
+      ? ` Date RTC cu baza aleasă: ${d.rtc_year_base} + YY.`
+      : " An calendaristic neconfirmat. YY este octetul citit din fiecare înregistrare, nu anul de pe PC.";
   if (d.fault_clear_held)
     $("history-summary").textContent +=
       " Invertorul a dat ACK, dar a păstrat aceleași înregistrări. Poți reciti lista; ștergerea nu se repetă cât timp este neschimbată.";
   $("history").replaceChildren(
     ...(history?.length
-      ? history.map((r) => el("li", `${r.time || "Dată nevalidă"} — ${r.desc}`))
+      ? history.map((r) =>
+          el("li", `${r.time || r.time_raw || `Dată RTC nevalidă (${hexWords(r.rtc_words)})`} — ${r.desc}`),
+        )
       : [el("li", d.fault_count === 0 ? "Nicio înregistrare." : "Istoricul nu a fost citit integral.")]),
   );
   $("clear").textContent = snapshot.clearing_history ? "Verific istoricul…" : "Șterge doar istoricul…";
@@ -320,6 +392,7 @@ function render() {
     $(id).replaceChildren(
       ...list.flatMap(([label, key, unit]) => [el("dt", label), el("dd", fmt(d[key], unit))]),
     );
+  if (group === "Energie") renderWeek();
   values("counters", [
     ["Sarcină alimentată din rețea", "neighbor_load_kwh", "kWh"],
     ["Încărcare din rețea (estimată)", "neighbor_charge_kwh", "kWh"],
@@ -329,6 +402,8 @@ function render() {
     ["Descărcare acumulator", "battery_discharge_total_ah", "Ah"],
     ["Energie încărcată (estimată)", "battery_charge_total_kwh", "kWh"],
     ["Energie descărcată (estimată)", "battery_discharge_total_kwh", "kWh"],
+    ["Timp total pe invertor", "inv_work_total_h", "h"],
+    ["Timp total pe rețea", "grid_work_total_h", "h"],
   ]);
   values("conversion-values", [
     ["Încărcare din rețea", "neighbor_charge_ah", "Ah"],
@@ -367,7 +442,7 @@ $("clear").onclick = () =>
   send(
     "clear_faults",
     "1",
-    "Ștergi definitiv istoricul erorilor din invertor? Alarmele active și contoarele de energie nu se șterg.",
+    "Soliciți ștergerea definitivă a istoricului? Verificăm efectul prin recitire; un ACK nu confirmă ștergerea. Alarmele active și contoarele nu se șterg.",
   );
 async function setMode(write) {
   if (

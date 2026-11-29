@@ -12,14 +12,15 @@ HAOS pe Dell Wyse (master) ── USB-A ↔ USB-B ── invertor (slave Modbus)
 
 > ⚠️ **Portul RS485 WiFi / SmartESS al invertorului rămâne GOL.** Nu pune un al doilea master pe magistrala de monitorizare. Lasă legătura funcțională invertor ↔ JBD pe **SRNE**; Pylontech nu funcționează în configurația testată. Citirea și editarea pragurilor nu schimbă protocolul BMS.
 
-## Panou invertor · 3.6.0
+## Panou invertor · 3.6.3
 
 **Deschide interfața web** pe pagina add-on-ului. În fila cu **R/W** poți edita, de exemplu, `07_Limită de curent total de încărcare`, `08_Profil acumulator` sau `11_Tensiune de menținere`. Confirmi un singur meniu; panoul recitește registrul. Dacă invertorul păstrează valoarea veche, vezi **cerut / recitit**, nu o confirmare falsă. Nu trebuie să întrerupi bucla BMS.
 
 - **Sarcină AC:** sursa de la ieșire (invertor sau bypass) este distinctă de linia **Rețea de rezervă: V / Hz** și de contorul **Import energie AC** în kWh.
 - **Acumulator:** în buclă închisă, SOC și tensiunea vin de la BMS prin invertor. În buclă deschisă, SOC este estimat de invertor. Conversia Ah → kWh rămâne o estimare. [LCD 32/33: citirea brută, sursele și comparația cu aplicația SRNE](ha-srne-modbus/REGISTRE-SMX-II.md).
-- **Erori:** poți **reciti istoricul fără ștergere**, chiar și în R. Dacă după ACK rămân aceleași înregistrări, ele rămân vizibile și comanda nu se repetă pe aceeași listă. Alarmele LCD active sunt separate.
+- **Erori:** poți **reciti istoricul fără ștergere**, chiar și în R. Dacă după ACK rămân aceleași înregistrări, ele rămân vizibile și comanda nu se repetă pe aceeași listă. Alarmele LCD active sunt separate. La **39** și în P10 vezi implicit ziua, luna, ora și **YY brut**. Anul calendaristic se afișează numai după alegerea bazei comparate cu LCD-ul; nici iPower, nici ora HA nu datează singure o eroare.
 - **Scrieri MQTT:** alegi local numerele LCD în `mqtt_write_allowlist`, deschizi R/W pentru cel mult 5 minute și trimiți o valoare în unități LCD. Rezultatul separă refuzul invertorului de o scriere confirmată prin recitire. [Configurare, topicuri și exemplu →](ha-srne-modbus/DOCS.md#scriere-protejată-prin-mqtt)
+- **Energie:** șase serii zilnice (șapte zile încheiate și azi). [Rezultatele verificate pe USB →](ha-srne-modbus/IPOWER-NT-SMX-II.md)
 - **Setări CSV:** export și previzualizare în R, aplicare individuală în R/W. MQTT rămâne doar pentru citire cu opțiunile implicite.
 
 [Meniuri disponibile, limite și proveniența valorilor →](ha-srne-modbus/PANEL.md)

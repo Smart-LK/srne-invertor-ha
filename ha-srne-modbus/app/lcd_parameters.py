@@ -21,6 +21,7 @@ class LCDParameter:
     step: int | float = 1
     ticks: int = 1  # counts per physical unit
     options: dict[int, str] | None = None
+    read_only: bool = False  # register decoding is not evidence of an LCD write binding
 
     @property
     def command(self):
@@ -102,6 +103,14 @@ class LCDParameter:
 PACK_TYPES = {0: "Personalizat (USE)", 1: "Plumb etanș (SLd)", 2: "Plumb deschis (FLd)", 3: "Gel (GEL)",
               7: "LiFePO4 ×7 (LF07)", 8: "LiFePO4 ×8 (LF08)", 9: "LiFePO4 ×9 (LF09)", 10: "Litiu ternar 7S (NCA)"}
 ON_OFF = {0: "Dezactivat (DIS)", 1: "Activat (ENA)"}
+# Field transcriptions are display-only. A list on a segmented LCD is NOT a
+# Modbus enum; in particular 0x7FFF does not select either SLA or 485.
+LCD_FIELD_LEGENDS = {
+    "32": "SLA / 485. Lista nu indică modul activ.",
+    "33": ("WoW / Pyl / Sho / PoL / PAC / rdA / Ao6 / olT / Hwd / d19. "
+           "Transcriere aproximativă; poziția în listă nu este codul Modbus."),
+}
+# Generic wire words, used only if E215 actually supplies a valid value.
 BUS_OPTIONS = {0: "Dezactivat (DIS)", 1: "RS485 (485)", 2: "CAN (CAN)"}
 
 # Request envelopes, NOT charging recommendations. The inverter may reject a
@@ -122,13 +131,13 @@ LCD_PARAMETERS = (
     LCDParameter("18", "Durată de egalizare", "bat_const_chg_time_min", 0xE011, "min", 5, 900, 5),
     LCDParameter("19", "Timp maxim de egalizare", "bat_equal_timeout_min", 0xE023, "min", 5, 900, 5),
     LCDParameter("20", "Interval între egalizări", "bat_equal_interval_days", 0xE013, "zile", 0, 30),
-    LCDParameter("32", "Interfață BMS", "lcd_bms_bus", 0xE215, options=BUS_OPTIONS),
+    LCDParameter("32", "Interfață BMS", "lcd_bms_bus", 0xE215, options=BUS_OPTIONS, read_only=True),
     LCDParameter("33", "Protocol BMS", "bms_protocol", 0xE21B, "", 0, 30),
     LCDParameter("35", "Revenire după subtensiune", "bat_over_dischg_back_volt_v", 0xE00B, "V", 18, 31, 0.2, 5),
     LCDParameter("37", "Prag de revenire la încărcarea boost", "bat_improve_chg_back_volt_v", 0xE00A, "V", 18, 31.8, 0.2, 5),
     LCDParameter("38", "Tensiune de ieșire AC", "output_volt_set_v", 0xE208, "V", 220, 240, 10, 10),
 )
-LCD_BY_COMMAND = {s.command: s for s in LCD_PARAMETERS}
+LCD_BY_COMMAND = {s.command: s for s in LCD_PARAMETERS if not s.read_only}
 LCD_BY_NUMBER = {s.number: s for s in LCD_PARAMETERS}
 EQUALIZATION_MENUS = {"16", "17", "18", "19", "20"}
 

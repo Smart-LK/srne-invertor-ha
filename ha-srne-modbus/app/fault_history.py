@@ -4,7 +4,8 @@ import logging
 import time
 from dataclasses import dataclass
 
-from panel import decode_clock, fault_text
+from panel import fault_text
+from rtc import decode_clock
 
 _LOG = logging.getLogger(__name__)
 BASE, SLOT_WORDS, BANK = 0xF800, 16, 16
@@ -22,7 +23,8 @@ class Scan:
         return self.slots_read == self.capacity
 
     def state(self):
-        ordered = sorted(self.records, key=lambda item: item["time"] or "", reverse=True)
+        # Packed YY/month, day/hour, minute/second sort without choosing an epoch.
+        ordered = sorted(self.records, key=lambda r: r["rtc_words"] if r["time_raw"] else [], reverse=True)
         data = {
             "fault_history": ordered,
             "fault_history_slots": self.slots_read,
@@ -30,14 +32,17 @@ class Scan:
         }
         if self.complete:  # otherwise neither the total nor the latest record is known
             data["fault_count"] = len(ordered)
-            if ordered and ordered[0]["time"]:
-                data.update(latest_fault_desc=ordered[0]["desc"], latest_fault_time=ordered[0]["time"])
+            if ordered and ordered[0]["time_raw"]:
+                data["latest_fault_desc"] = ordered[0]["desc"]
+                if ordered[0]["time"]:  # never publish a guessed absolute timestamp to HA
+                    data["latest_fault_time"] = ordered[0]["time"]
         return data
 
 
 class FaultHistory:
-    def __init__(self, mb):
+    def __init__(self, mb, year_base=None):
         self.mb = mb
+        self.year_base = year_base
         self.latest: Scan | None = None
         self.upper_bank_seen = False
         self.unchanged_signature = None  # scoped to this connection, not inferred from firmware version
@@ -66,13 +71,16 @@ class FaultHistory:
                 self.upper_bank_seen = True
             if code:  # zero is the protocol's explicit invalid/empty record
                 signature.append((slot, tuple(words)))
-                when = decode_clock(words[1:4])
+                clock_words = list(words[1:4])
+                stamp = decode_clock(clock_words, self.year_base)
                 records.append(
                     {
                         "record": slot,
                         "code": code,
                         "desc": fault_text(code),
-                        "time": when.isoformat(sep=" ") if when else None,
+                        "time": stamp.when.isoformat(sep=" ") if stamp and stamp.when else None,
+                        "time_raw": stamp.raw_label if stamp else None,
+                        "rtc_words": clock_words,
                     }
                 )
         # Both 16- and 32-slot layouts are documented. Once an upper slot has

@@ -50,16 +50,15 @@ def _probe(mb, setting, block) -> MenuRead:
 
 
 def read_bms_menu(mb, number: str, blocks) -> MenuRead:
-    """SMX-II 24 V: E214 × 2 and E21B × 1; don't span the reserved gap."""
+    """Use the isolated iPower reads. A received sentinel is data, not a timeout."""
     block = blocks[MENU_BLOCK[number]]
     setting = LCD_BY_NUMBER[number]
     result = _probe(mb, setting, block)
-    if block[1] > 1 and result.problem:
-        single = _probe(mb, setting, (setting.register, 1))  # one bounded FC03 fallback
-        # If the single read failed, keep any actual (invalid) word from THIS
-        # poll as diagnostic evidence. It still cannot authorize a write.
-        best = result if single.raw is None and result.raw is not None else single
-        result = replace(best, trace=f"{result.trace}; {single.trace}")
+    if number == "32" and result.raw is None:
+        # Keep the previous pair as a fallback, using its SECOND word only.
+        # Never reinterpret an actual 7FFF in a wider block.
+        pair = _probe(mb, setting, blocks["bms_interface_pair"])
+        result = replace(pair if pair.raw is not None else result, trace=f"{result.trace}; {pair.trace}")
     logging.debug("LCD %s: %s", number, result.trace)
     return result
 
