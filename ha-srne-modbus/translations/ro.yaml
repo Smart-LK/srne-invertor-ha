@@ -1,0 +1,30 @@
+configuration:
+  serial_port:
+    name: Cale USB invertor
+    description: Calea reală /dev/serial/by-id/ sau by-path pentru adaptoare identice. Nu selecta portul BMS.
+  baud_rate:
+    name: Viteză Modbus
+    description: 9600 pentru portul USB-B al HF2450S80H (8N1).
+  modbus_address:
+    name: Adresă slave Modbus
+  read_only:
+    name: Doar citire
+    description: Blochează toate scrierile, inclusiv comenzile MQTT și sincronizarea RTC. Lasă activ la diagnosticare.
+  poll_interval:
+    name: Interval telemetrie (secunde)
+  slow_poll_interval:
+    name: Interval setări și istoric (secunde)
+  mqtt_host:
+    name: Gazdă broker MQTT
+  mqtt_port:
+    name: Port broker MQTT
+  mqtt_user:
+    name: Utilizator MQTT
+  mqtt_password:
+    name: Parolă MQTT
+  mqtt_topic_prefix:
+    name: Prefix MQTT pentru stări și comenzi
+  ha_discovery_prefix:
+    name: Prefix MQTT Discovery Home Assistant
+  log_level:
+    name: Nivel jurnal

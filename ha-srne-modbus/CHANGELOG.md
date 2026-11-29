@@ -1,5 +1,18 @@
 # Changelog — SRNE Invertor Modbus HA Addon
 
+## [3.1.0] — 2026-11-29
+
+- Actualizare în loc pentru `srne_invertor`: repository.yaml la rădăcină și director de add-on; aceleași prefixe/ID-uri de entități ca în 3.0.1.
+- Configurare explicită a portului USB al invertorului, fără lista fixă de ttyUSB; `baud_rate` configurabil, implicit 9600 8N1, slave 1. Fără credențiale MQTT implicite. **Schimbă parola veche la broker dacă ai folosit-o.**
+- `read_only: true` implicit, inclusiv pentru RTC. În modul cu scriere, comenzile nu întrerup citirile, se verifică răspunsul Modbus și nu se execută comenzile retained redate la abonare.
+- Întâi verifică blocul DC, apoi publică telemetrie înainte de istoricul lent. Reîncearcă același port după o deconectare. Un contor necitit nu mai este convertit la 0 kWh.
+- MQTT: corecție callback Paho v2, discovery la (re)conectare cu identificatorul bazat pe seria reală, disponibilitate online/offline. O citire eșuată a seriei nu mai creează dispozitivul alternativ pe baza modelului.
+- Ghid de diagnostic pentru USB A-B, MQTT și dispozitive duplicate, fără deconectarea JBD ↔ invertor pe SRNE.
+
+## [3.0.1] — 2026-05-04
+
+- Adăugat totalul de încărcare/descărcare a bateriei în kWh pentru HA Energy Dashboard, estimat din Ah și tensiunea de referință (media pragurilor, apoi tipul bateriei, apoi tensiunea nominală). Senzorii Ah sunt păstrați.
+
 ## [3.0.0] — 2026-05-03
 
 ### Bazat pe scan complet P00-P10 (2026-05-03, protocol SRNE v1.96)

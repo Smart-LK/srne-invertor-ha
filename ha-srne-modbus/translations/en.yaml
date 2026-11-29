@@ -1,0 +1,30 @@
+configuration:
+  serial_port:
+    name: Inverter USB serial path
+    description: Use the actual /dev/serial/by-id/ path, or by-path for indistinguishable adapters. Do not select the BMS.
+  baud_rate:
+    name: Modbus baud rate
+    description: 9600 for the HF2450S80H USB-B port (8N1).
+  modbus_address:
+    name: Modbus slave ID
+  read_only:
+    name: Read only
+    description: Block all inverter writes, including MQTT commands and automatic RTC sync. Leave on during diagnosis.
+  poll_interval:
+    name: Live polling interval (seconds)
+  slow_poll_interval:
+    name: Settings and history interval (seconds)
+  mqtt_host:
+    name: MQTT broker host
+  mqtt_port:
+    name: MQTT broker port
+  mqtt_user:
+    name: MQTT username
+  mqtt_password:
+    name: MQTT password
+  mqtt_topic_prefix:
+    name: MQTT state and command topic prefix
+  ha_discovery_prefix:
+    name: Home Assistant MQTT discovery prefix
+  log_level:
+    name: Log level

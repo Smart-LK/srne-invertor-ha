@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-srne_modbus.py v3.0.1 - SRNE Invertor Modbus RTU -> MQTT -> Home Assistant
+inverter_mqtt.py v3.1.0 - SRNE Invertor Modbus RTU -> MQTT -> Home Assistant
 ===========================================================================
 Dispozitiv testat: Easun ISI Max II 3.6kW/24V = SRNE HF2450S80H
-  Serial: SR-2211150019-300917  |  Firmware: APP V6.64 (Jun 2022)
+  Firmware: APP V6.64 (Jun 2022)
   Boot V2.01  |  HW V2.00  |  ProductType: 4 = All-in-one solar charger
 
 Interfata: Port USB-B (mufa patrata) -> CH340 -> /dev/ttyUSB*
-Protocol:  Modbus RTU, addr=1, FC03 read, FC06/FC16 write, 9600 8N1
+Protocol:  Modbus RTU, addr=1, 9600 8N1. FC03 implicit; FC06/FC16 numai cu read_only=false.
 
 ===============================================================================
 REGISTER MAP CONFIRMAT (scan complet 2026-05-03, protocol v1.96)
@@ -88,11 +88,20 @@ Autor: Smart-LK / Claude Sonnet, mai 2026
 
 import json
 import logging
-import os
+import signal
 import struct
 import sys
 import time
-from datetime import datetime, date
+from datetime import datetime
+from pathlib import Path
+from threading import Event, Lock
+
+# On Linux, tcflush (pyserial.reset_input_buffer) can raise termios.error,
+# not OSError, when a USB cable is pulled between two reads.
+try:
+    from termios import error as TTYError
+except ImportError:
+    TTYError = OSError
 
 import paho.mqtt.client as mqtt
 import serial
@@ -100,48 +109,33 @@ import serial
 # --- Config -------------------------------------------------------------------
 
 DEFAULTS = {
-    "serial_port":         "/dev/ttyUSB1",
+    "serial_port":         None,
+    "baud_rate":           9600,
+    "read_only":           True,
     "modbus_address":      1,
     "poll_interval":       30,
     "slow_poll_interval":  3600,
     "mqtt_host":           "core-mosquitto",
     "mqtt_port":           1883,
-    "mqtt_user":           "mqtt_local",
-    "mqtt_password":       "mqtt2026vidra",
+    "mqtt_user":           "",
+    "mqtt_password":       "",
     "mqtt_topic_prefix":   "srne",
     "ha_discovery_prefix": "homeassistant",
     "log_level":           "INFO",
 }
 
-def load_config() -> dict:
-    cfg = dict(DEFAULTS)
-    options_path = "/data/options.json"
-    if os.path.exists(options_path):
-        try:
-            with open(options_path) as f:
-                cfg.update(json.load(f))
-        except Exception as e:
-            print(f"[WARN] options.json: {e}")
+def load_config(options_path="/data/options.json") -> dict:
+    with open(options_path, encoding="utf-8") as f:
+        cfg = DEFAULTS | json.load(f)
+    if not cfg["serial_port"]:
+        raise ValueError("Alege serial_port pentru USB-B al invertorului în Configurare.")
+    if not isinstance(cfg["read_only"], bool):
+        raise ValueError("read_only trebuie să fie true sau false")
     return cfg
 
-# --- Logging ------------------------------------------------------------------
 
-LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "srne_modbus.log")
-
-def setup_logging(level_str: str):
-    level = getattr(logging, level_str.upper(), logging.INFO)
-    fmt   = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s",
-                              datefmt="%Y-%m-%d %H:%M:%S")
-    root  = logging.getLogger()
-    root.setLevel(level)
-    for h in root.handlers[:]: root.removeHandler(h)
-    ch = logging.StreamHandler(sys.stdout)
-    ch.setFormatter(fmt); root.addHandler(ch)
-    try:
-        fh = logging.FileHandler(LOG_FILE, mode="a", encoding="utf-8")
-        fh.setFormatter(fmt); root.addHandler(fh)
-    except Exception as e:
-        logging.warning(f"Nu pot deschide {LOG_FILE}: {e}")
+with Path(__file__).with_name("smx_ii_24v.json").open() as f:
+    BLOCKS = json.load(f)["fc03_blocks"]  # start, count (FC03)
 
 # --- CRC16 --------------------------------------------------------------------
 
@@ -176,8 +170,8 @@ def _is_unset(v): return v == 0x7FFF
 
 def _recv_slave_frame(ser, slave_addr: int, expected_regs: int, timeout=3.0):
     """Citeste frame Modbus valid de la slave_addr. Ignora alti slavi de pe bus."""
-    buf = bytearray(); start = time.time(); ignored = 0
-    while time.time() - start < timeout:
+    buf = bytearray(); start = time.monotonic(); ignored = 0
+    while time.monotonic() - start < timeout:
         c = ser.read(256)
         if c: buf.extend(c)
         i = 0
@@ -207,42 +201,68 @@ def _recv_slave_frame(ser, slave_addr: int, expected_regs: int, timeout=3.0):
 # --- Modbus RTU ---------------------------------------------------------------
 
 class ModbusRTU:
-    def __init__(self, port, baudrate=9600, device_addr=1):
-        self.port = port; self.device_addr = device_addr
-        self._baudrate = baudrate; self._ser = None
+    def __init__(self, port, baudrate=9600, device_addr=1, *, read_only=True):
+        self.port = port
+        self.device_addr = device_addr
+        self.read_only = read_only
+        self._baudrate = baudrate
+        self._ser = None
+        # Nu intercalăm o comandă MQTT cu o tranzacție de polling pe același port.
+        self._lock = Lock()
 
     def connect(self):
-        self._ser = serial.Serial(self.port, self._baudrate,
-            bytesize=8, parity=serial.PARITY_NONE, stopbits=1, timeout=0.1)
-        logging.info(f"Serial OK: {self.port} @ {self._baudrate} bps")
+        with self._lock:
+            self._ser = serial.Serial(self.port, self._baudrate, bytesize=8,
+                parity=serial.PARITY_NONE, stopbits=1, timeout=0.1, write_timeout=1,
+                exclusive=True)
+        logging.info("Serial OK: %s @ %s 8N1, slave=%s", self.port, self._baudrate, self.device_addr)
 
     def disconnect(self):
-        if self._ser and self._ser.is_open: self._ser.close()
+        with self._lock:
+            if self._ser is not None:
+                self._ser.close()
+                self._ser = None
+
+    def _send(self, frame):
+        if self._ser is None:
+            raise serial.PortNotOpenError()
+        self._ser.reset_input_buffer()
+        time.sleep(0.06)
+        self._ser.write(frame)
 
     def read_registers(self, reg: int, cnt: int) -> list | None:
-        if cnt > 32: cnt = 32
-        self._ser.reset_input_buffer(); time.sleep(0.06)
-        self._ser.write(_fc03(self.device_addr, reg, cnt))
-        frame, is_exc = _recv_slave_frame(self._ser, self.device_addr, cnt)
+        if not 1 <= cnt <= 32:
+            raise ValueError("FC03: sunt permise blocuri de 1–32 registre")
+        with self._lock:
+            self._send(_fc03(self.device_addr, reg, cnt))
+            frame, is_exc = _recv_slave_frame(self._ser, self.device_addr, cnt)
         if frame is None:
             logging.warning(f"Timeout FC03 0x{reg:04X}x{cnt}"); return None
         if is_exc:
             logging.warning(f"Exception FC03 0x{reg:04X}: 0x{frame[2]:02X}"); return None
         return [struct.unpack(">H", frame[3+i*2:5+i*2])[0] for i in range(cnt)]
 
+    def _write(self, frame: bytes, expected_ack: bytes) -> bool:
+        if self.read_only:
+            logging.warning("Scriere blocată (read_only)")
+            return False
+        with self._lock:
+            self._send(frame)
+            ack = self._ser.read(8)
+        # FC06 echoes the request; FC16 acknowledges the address and count.
+        ok = ack == expected_ack
+        logging.info("FC%02X 0x%04X: %s", frame[1], int.from_bytes(frame[2:4], "big"),
+                     "confirmat" if ok else "fără confirmare validă")
+        return ok
+
     def write_register(self, reg: int, val: int) -> bool:
-        self._ser.reset_input_buffer()
-        self._ser.write(_fc06(self.device_addr, reg, val))
-        resp = self._ser.read(8)
-        ok = len(resp)==8 and struct.unpack("<H", resp[-2:])[0]==_crc16(resp[:-2])
-        logging.info(f"Write {'OK' if ok else 'FAIL'}: 0x{reg:04X}={val}"); return ok
+        frame = _fc06(self.device_addr, reg, val)
+        return self._write(frame, frame)
 
     def write_registers(self, reg: int, values: list) -> bool:
-        self._ser.reset_input_buffer()
-        self._ser.write(_fc16(self.device_addr, reg, values))
-        resp = self._ser.read(8)
-        ok = len(resp)==8 and struct.unpack("<H", resp[-2:])[0]==_crc16(resp[:-2])
-        logging.info(f"WriteMulti {'OK' if ok else 'FAIL'}: 0x{reg:04X} x{len(values)}"); return ok
+        frame = _fc16(self.device_addr, reg, values)
+        ack = frame[:6]
+        return self._write(frame, ack + struct.pack("<H", _crc16(ack)))
 
     def read_rtc(self) -> datetime | None:
         r = self.read_registers(0x020C, 3)
@@ -255,7 +275,7 @@ class ModbusRTU:
     def sync_rtc(self) -> bool:
         inv = self.read_rtc(); now = datetime.now()
         if inv is None:
-            logging.warning("RTC check: nu pot citi"); return self._write_rtc(now)
+            logging.warning("RTC check: nu pot citi; fără scriere"); return False
         drift = abs((now-inv).total_seconds())
         logging.info(f"RTC check: inv={inv.strftime('%H:%M:%S')} sys={now.strftime('%H:%M:%S')} drift={drift:.0f}s")
         if drift > 60:
@@ -518,13 +538,13 @@ def parse_inverter_settings(ri1, ri2, ri3) -> dict:
     return {k:v for k,v in result.items() if v is not None}
 
 
-def read_fault_records(mb: ModbusRTU) -> list:
-    """P10: 32 records x 16 regs (F800-F9F0). Returneaza faulturile active."""
+def read_fault_records(mb: ModbusRTU) -> list | None:
+    """P10: istoric, nu starea curentă. None dacă citirea e incompletă."""
     faults=[]
     for rec in range(32):
         base=0xF800+rec*0x10
         r=mb.read_registers(base,16)
-        if r is None: continue
+        if r is None: return None
         fc=r[0]
         if fc==0: continue
         r0,r1,r2=r[1],r[2],r[3]
@@ -533,7 +553,7 @@ def read_fault_records(mb: ModbusRTU) -> list:
         faults.append({"record":rec,"code":fc,"desc":FAULT_CODES.get(fc,f"code {fc}"),
             "time":t,"data":[f"0x{v:04X}" for v in r[4:16]]})
         time.sleep(0.05)
-    logging.info(f"Fault records: {len(faults)} active")
+    logging.info(f"Fault records: {len(faults)} în istoric")
     return faults
 
 
@@ -568,57 +588,50 @@ def read_product_info(mb: ModbusRTU) -> dict:
 
 def read_fast(mb: ModbusRTU) -> dict | None:
     result={"timestamp":datetime.now().isoformat()}
-    r=mb.read_registers(0x0100,15)
+    r=mb.read_registers(*BLOCKS["dc"])
     if r is None: return None
     result.update(parse_p01_dc(r)); time.sleep(0.12)
-    r=mb.read_registers(0x0210,16)
+    r=mb.read_registers(*BLOCKS["ac"])
     if r: result.update(parse_p02_ac_v196(r)); time.sleep(0.12)
-    r=mb.read_registers(0x0204,31)
+    r=mb.read_registers(*BLOCKS["rtc_temperatures"])
     if r: result.update(parse_p02_old_temps(r)); time.sleep(0.12)
-    r=mb.read_registers(0x0204,4)
+    r=mb.read_registers(*BLOCKS["fault_bits"])
     if r:
         fc=[r[i] for i in range(4)]
         result["fault_codes_raw"]=fc; result["fault_active"]=any(c!=0 for c in fc)
-    else: result["fault_active"]=False
     time.sleep(0.1)
-    r=mb.read_registers(0xF02C,8)
+    r=mb.read_registers(*BLOCKS["daily"])
     if r: result.update(parse_f02c(r)); time.sleep(0.1)
-    r=mb.read_registers(0xF034,8)
+    r=mb.read_registers(*BLOCKS["totals"])
     if r: result.update(parse_f034(r)); time.sleep(0.1)
-    r=mb.read_registers(0xF03C,6)
+    r=mb.read_registers(*BLOCKS["work_today"])
     if r: result.update(parse_f03c(r))
     return result
 
 # --- Slow poll ----------------------------------------------------------------
 
-def read_slow(mb: ModbusRTU, cache: dict) -> dict:
+def read_slow(mb: ModbusRTU) -> dict:
     result={}
-    r=mb.read_registers(0xF000,28)
+    r=mb.read_registers(*BLOCKS["history"])
     if r:
-        h=parse_f000_history(r); result.update(h); cache.update(h)
-    else: result.update({k:v for k,v in cache.items() if "yesterday" in k or "d_ago" in k})
+        result.update(parse_f000_history(r))
     time.sleep(0.12)
-    r=mb.read_registers(0xF01C,11)
+    r=mb.read_registers(*BLOCKS["load_history"])
     if r:
-        h=parse_f01c_history(r); result.update(h); cache.update(h)
-    else: result.update({k:v for k,v in cache.items() if k.startswith("load_energy_") and "d_ago" in k})
+        result.update(parse_f01c_history(r))
     time.sleep(0.12)
-    r=mb.read_registers(0xF04A,2)
+    r=mb.read_registers(*BLOCKS["work_total"])
     if r:
         result["inv_work_total_h"]=r[0]; result["grid_work_total_h"]=r[1]
-        cache["inv_work_total_h"]=r[0]; cache["grid_work_total_h"]=r[1]
-    elif "inv_work_total_h" in cache:
-        result["inv_work_total_h"]=cache["inv_work_total_h"]
-        result["grid_work_total_h"]=cache.get("grid_work_total_h",0)
     time.sleep(0.12)
-    r1=mb.read_registers(0xE000,5); time.sleep(0.1)
-    r2=mb.read_registers(0xE005,10); time.sleep(0.1)
-    r3=mb.read_registers(0xE00F,16)
-    bs=parse_battery_settings(r1,r2,r3); result.update(bs); cache.update(bs); time.sleep(0.12)
-    ri1=mb.read_registers(0xE200,10); time.sleep(0.1)
-    ri2=mb.read_registers(0xE20A,10); time.sleep(0.1)
-    ri3=mb.read_registers(0xE214,8)
-    is_=parse_inverter_settings(ri1,ri2,ri3); result.update(is_); cache.update(is_); time.sleep(0.12)
+    r1=mb.read_registers(*BLOCKS["battery_model"]); time.sleep(0.1)
+    r2=mb.read_registers(*BLOCKS["battery_voltages"]); time.sleep(0.1)
+    r3=mb.read_registers(*BLOCKS["battery_timers"])
+    result.update(parse_battery_settings(r1,r2,r3)); time.sleep(0.12)
+    ri1=mb.read_registers(*BLOCKS["inverter_output"]); time.sleep(0.1)
+    ri2=mb.read_registers(*BLOCKS["inverter_charging"]); time.sleep(0.1)
+    ri3=mb.read_registers(*BLOCKS["inverter_bms"])
+    result.update(parse_inverter_settings(ri1,ri2,ri3))
     return result
 
 # --- MQTT + HA Discovery ------------------------------------------------------
@@ -643,7 +656,7 @@ SENSORS = [
     ("pv_voltage","V","voltage","Tensiune PV","mdi:solar-panel",None,1,None),
     ("pv_current","A","current","Curent PV","mdi:solar-panel",None,1,None),
     ("pv_power","W","power","Putere PV","mdi:solar-power",None,0,None),
-    ("pv_energy_today_kwh","kWh","energy","Energie PV Azi","mdi:solar-power",None,1,"measurement"),
+    ("pv_energy_today_kwh","kWh","energy","Energie PV Azi","mdi:solar-power",None,1,"total_increasing"),
     ("pv_energy_total_kwh","kWh","energy","Energie PV Total","mdi:solar-power",None,1,"total_increasing"),
     # AC Output
     ("ac_output_voltage","V","voltage","Tensiune AC Out","mdi:power-plug",None,1,None),
@@ -654,7 +667,7 @@ SENSORS = [
     ("power_factor",None,"power_factor","Factor Putere","mdi:angle-acute",None,3,None),
     ("load_ratio","%",None,"Sarcina %","mdi:gauge",None,0,None),
     ("line_chg_current","A","current","Curent Incarcare Retea","mdi:transmission-tower",None,1,None),
-    ("load_energy_today_kwh","kWh","energy","Consum Sarcina Azi","mdi:home-lightning-bolt",None,1,"measurement"),
+    ("load_energy_today_kwh","kWh","energy","Consum Sarcina Azi","mdi:home-lightning-bolt",None,1,"total_increasing"),
     ("load_energy_total_kwh","kWh","energy","Consum Sarcina Total","mdi:home-lightning-bolt",None,1,"total_increasing"),
     # Temperatures
     ("temp_dc_side","\u00b0C","temperature","Temp DC Side","mdi:thermometer","diagnostic",1,None),
@@ -691,27 +704,39 @@ SENSORS = [
     ("latest_fault_desc",None,None,"Ultimul Fault","mdi:alert","diagnostic",None,""),
     ("latest_fault_time",None,None,"Timp Ultim Fault","mdi:clock-alert","diagnostic",None,""),
     # 7-day history
-    ("pv_energy_yesterday_kwh","kWh","energy","PV Ieri","mdi:solar-power","diagnostic",1,"measurement"),
-    ("load_energy_yesterday_kwh","kWh","energy","Consum Ieri","mdi:home-lightning-bolt","diagnostic",1,"measurement"),
+    ("pv_energy_yesterday_kwh","kWh","energy","PV Ieri","mdi:solar-power","diagnostic",1,""),
+    ("load_energy_yesterday_kwh","kWh","energy","Consum Ieri","mdi:home-lightning-bolt","diagnostic",1,""),
     ("bat_chg_yesterday_ah","Ah",None,"Incarcare Bat Ieri","mdi:battery-arrow-up","diagnostic",0,"measurement"),
     ("bat_dischg_yesterday_ah","Ah",None,"Descarcare Bat Ieri","mdi:battery-arrow-down","diagnostic",0,"measurement"),
 ]
 
 
 def _make_device(pi: dict) -> dict:
-    sn=pi.get("serial_number",""); app=pi.get("fw_app_version","?")
-    return {"identifiers":[f"srne_{sn}" if sn else "srne_hf2450s80h"],
-        "name":"SRNE Invertor","model":"HF2450S80H (Easun ISI Max II 3.6kW/24V)",
-        "manufacturer":"SRNE Solar","serial_number":sn,"sw_version":f"APP V{app}"}
+    # Keep the v3.0.1 *serial-based* identifier. Never discover a different
+    # (model-based) device just because one FC03 read timed out at boot.
+    sn = pi["serial_number"]
+    device = {"identifiers": [f"srne_{sn}"], "name": "SRNE Invertor",
+              "model": "HF2450S80H (Easun ISI Max II 3.6kW/24V)",
+              "manufacturer": "SRNE Solar", "serial_number": sn}
+    if "fw_app_version" in pi:
+        device["sw_version"] = f"APP V{pi['fw_app_version']}"
+    return device
 
 
 def publish_discovery(client, cfg: dict, pi: dict):
-    prefix=cfg["ha_discovery_prefix"]; state=f"{cfg['mqtt_topic_prefix']}/state"
-    device=_make_device(pi); cmd=f"{cfg['mqtt_topic_prefix']}/cmd"
+    prefix = cfg["ha_discovery_prefix"]
+    base = cfg["mqtt_topic_prefix"]
+    state, cmd = f"{base}/state", f"{base}/cmd"
+    common = {"device": _make_device(pi), "availability_topic": f"{base}/availability"}
+    # Preserve existing control entity IDs and automations without enabling
+    # presses (or deleting retained discovery configs) during a read-only test.
+    controls = dict(common)
+    if cfg["read_only"]:
+        controls["availability_template"] = "offline"
 
     for key,unit,dc,name,icon,ent_cat,precision,sc_override in SENSORS:
-        p={"name":name,"unique_id":f"srne_{key}","state_topic":state,
-           "value_template":f"{{{{ value_json.{key} }}}}","device":device,"icon":icon}
+        p={**common, "name":name,"unique_id":f"srne_{key}","state_topic":state,
+           "value_template":f"{{{{ value_json.get('{key}') }}}}","icon":icon}
         if unit: p["unit_of_measurement"]=unit
         if dc: p["device_class"]=dc
         if ent_cat: p["entity_category"]=ent_cat
@@ -726,163 +751,215 @@ def publish_discovery(client, cfg: dict, pi: dict):
 
     client.publish(f"{prefix}/binary_sensor/srne_fault_active/config",json.dumps({
         "name":"Fault Activ Invertor","unique_id":"srne_fault_active",
-        "state_topic":state,"value_template":"{{ 'ON' if value_json.fault_active else 'OFF' }}",
-        "device_class":"problem","device":device,"entity_category":"diagnostic"}),retain=True)
+        **common, "state_topic":state,
+        "value_template":"{{ {true: 'ON', false: 'OFF'}.get(value_json.get('fault_active'), none) }}",
+        "device_class":"problem","entity_category":"diagnostic"}),retain=True)
 
     for key,name,vmin,vmax in [("output_priority","Prioritate Iesire (set)",0,2),
                                 ("chg_source","Sursa Incarcare (set)",0,3)]:
         client.publish(f"{prefix}/number/srne_{key}_set/config",json.dumps({
             "name":name,"unique_id":f"srne_set_{key}","command_topic":f"{cmd}/{key}",
-            "min":vmin,"max":vmax,"step":1,"mode":"box","device":device,
+            "min":vmin,"max":vmax,"step":1,"mode":"box",**controls,
             "entity_category":"config","icon":"mdi:cog"}),retain=True)
 
     for key,name in [("clear_faults","Sterge Faulturi"),("clear_stats","Sterge Statistici"),
                      ("power_off","Oprire Invertor"),("power_on","Pornire Invertor"),("equalize","Egalizare")]:
         client.publish(f"{prefix}/button/srne_{key}/config",json.dumps({
             "name":name,"unique_id":f"srne_btn_{key}","command_topic":f"{cmd}/{key}",
-            "payload_press":"1","device":device,"entity_category":"config",
+            "payload_press":"1",**controls,"entity_category":"config",
             "icon":"mdi:gesture-tap"}),retain=True)
 
     logging.info("HA auto-discovery publicat.")
 
 
-def publish_state(client, topic_prefix: str, data: dict):
-    client.publish(f"{topic_prefix}/state",json.dumps(data,default=str),retain=False)
-
-
 def handle_cmd(mb: ModbusRTU, topic: str, payload: str):
-    try: val=int(payload.strip())
-    except: logging.warning(f"Cmd invalid: '{payload}'"); return
-    cmd=topic.split("/")[-1]
-    if cmd=="output_priority" and 0<=val<=2: mb.write_register(0xE204,val)
-    elif cmd=="chg_source" and 0<=val<=3: mb.write_register(0xE20F,val)
-    elif cmd=="power_on": mb.write_register(0xDF00,1)
-    elif cmd=="power_off": mb.write_register(0xDF00,0)
-    elif cmd=="power_onoff": mb.write_register(0xDF00,1 if val else 0)
-    elif cmd=="clear_faults": mb.write_register(0xDF02,0xCC); logging.info("Fault history cleared")
-    elif cmd=="clear_stats": mb.write_register(0xDF02,0xBB); logging.info("Statistics cleared")
-    elif cmd=="equalize": mb.write_register(0xDF0D,1); logging.info("Equalize charge started")
-    else: logging.warning(f"Cmd necunoscut: {cmd}")
+    cmd = topic.rsplit("/", 1)[-1]
+    try:
+        val = float(payload)  # HA number may send e.g. "1.0"
+    except ValueError:
+        logging.warning("Valoare invalidă pentru %s", cmd)
+        return
+    buttons = {"power_on": (0xDF00, 1), "power_off": (0xDF00, 0),
+               "clear_stats": (0xDF02, 0xBB), "clear_faults": (0xDF02, 0xCC),
+               "equalize": (0xDF0D, 1)}
+    if cmd in buttons and val == 1:
+        mb.write_register(*buttons[cmd])
+    elif cmd == "output_priority" and val in range(3):
+        mb.write_register(0xE204, int(val))
+    elif cmd == "chg_source" and val in range(4):
+        mb.write_register(0xE20F, int(val))
+    elif cmd == "power_onoff" and val in (0, 1):
+        mb.write_register(0xDF00, int(val))
+    else:
+        logging.warning("Comandă sau valoare nepermisă: %s", cmd)
 
-# --- Main ---------------------------------------------------------------------
 
-RTC_CHECK_HOUR=0; RTC_CHECK_MINUTE=5
-FAULT_READ_INTERVAL=86400
+class MqttBridge:
+    def __init__(self, cfg, mb):
+        self.cfg = cfg
+        self.mb = mb
+        self.base = cfg["mqtt_topic_prefix"]
+        self.availability = f"{self.base}/availability"
+        self.discovery_pending = Event()
+        self.ready_for_commands = Event()
+        c = self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="srne_invertor_addon")
+        if cfg["mqtt_user"]:
+            c.username_pw_set(cfg["mqtt_user"], cfg["mqtt_password"])
+        c.will_set(self.availability, "offline", qos=1, retain=True)
+        c.on_connect = self.on_connect
+        c.on_connect_fail = self.on_connect_fail
+        c.on_disconnect = self.on_disconnect
+        c.on_message = self.on_message
+
+    def start(self):
+        # Retry the broker independently; serial diagnostics must still work.
+        self.client.connect_async(self.cfg["mqtt_host"], self.cfg["mqtt_port"], keepalive=60)
+        self.client.loop_start()
+
+    def on_connect_fail(self, client, userdata):
+        logging.warning("MQTT: broker inaccesibil la %s:%s; reîncerc.",
+                        self.cfg["mqtt_host"], self.cfg["mqtt_port"])
+
+    def on_connect(self, client, userdata, flags, reason_code, properties):
+        if reason_code != 0:
+            logging.error("MQTT FAIL: %s (verifică brokerul și autentificarea)", reason_code)
+            return
+        logging.info("MQTT OK: %s:%s", self.cfg["mqtt_host"], self.cfg["mqtt_port"])
+        self.ready_for_commands.clear()
+        client.publish(self.availability, "offline", qos=1, retain=True)
+        self.discovery_pending.set()
+        if not self.cfg["read_only"]:
+            client.subscribe(f"{self.base}/cmd/+")
+
+    def on_disconnect(self, client, userdata, disconnect_flags, reason_code, properties):
+        self.ready_for_commands.clear()
+        logging.info("MQTT deconectat: %s", reason_code)
+
+    def on_message(self, client, userdata, msg):
+        if self.cfg["read_only"] or msg.retain or not self.ready_for_commands.is_set():
+            logging.warning("Comandă ignorată (read_only, mesaj retained sau invertor neconfirmat)")
+            return
+        try:
+            handle_cmd(self.mb, msg.topic, msg.payload.decode("ascii"))
+        except (UnicodeError, OSError, TTYError) as exc:
+            logging.warning("Comandă neconfirmată: %s", exc)
+
+    def publish(self, data, product_info):
+        if not self.client.is_connected():
+            logging.warning("Citire Modbus OK, dar MQTT neconectat")
+            return
+        if self.discovery_pending.is_set() and product_info.get("serial_number"):
+            self.discovery_pending.clear()
+            publish_discovery(self.client, self.cfg, product_info)
+        self.client.publish(f"{self.base}/state", json.dumps(data), retain=False)
+        self.client.publish(self.availability, "online", qos=1, retain=True)
+        if product_info.get("serial_number") and not self.cfg["read_only"]:
+            self.ready_for_commands.set()
+
+    def offline(self):
+        self.ready_for_commands.clear()
+        self.discovery_pending.set()
+        if self.client.is_connected():
+            self.client.publish(self.availability, "offline", qos=1, retain=True)
+
+    def stop(self):
+        self.offline()
+        self.client.disconnect()
+        self.client.loop_stop()
+
+
+FAULT_READ_INTERVAL = 86400
+
+
+def add_battery_energy(data):
+    # No invented zero for a failed totals read, or nominal guess before P05.
+    if not (data.get("bat_float_chg_volt_v", 0) > 0 and data.get("bat_over_dischg_volt_v", 0) > 0
+            or data.get("bat_type_code") in BAT_TYPE_VNOM or data.get("bat_nominal_volt_v", 0) > 0):
+        return
+    v_ref, _ = compute_bat_v_ref(data)
+    data["battery_v_ref_v"] = v_ref
+    for key in ("battery_charge_total", "battery_discharge_total"):
+        if f"{key}_ah" in data:
+            data[f"{key}_kwh"] = round(data[f"{key}_ah"] * v_ref / 1000, 2)
+
+
+def poll_session(mb, bridge, cfg):
+    product_info = None
+    slow_data = {}
+    fault_records = None
+    next_slow = next_fault = 0
+    rtc_checked = None
+
+    while True:
+        start = time.monotonic()
+        # Probe DC first: a missing inverter must not trigger a fault scan,
+        # fallback device discovery, an RTC write or an "online" status.
+        data = read_fast(mb)
+        if data is None:
+            raise serial.SerialException("Fără date FC03 la 0x0100; verifică portul USB-B, adresa și masterul unic")
+        logging.info("FC03 OK: SOC=%s%% Vbat=%s V, PV=%s V", data["battery_soc"],
+                     data["battery_voltage"], data["pv_voltage"])
+        if product_info is None:
+            product_info = read_product_info(mb)
+        elif not product_info.get("serial_number"):
+            regs = mb.read_registers(0x0035, 20)
+            if regs:
+                product_info["serial_number"] = _dec_str(regs)
+        if not product_info.get("serial_number"):
+            logging.warning("Serie necitită (0x0035): amân discovery, reîncerc; continui telemetria.")
+
+        data.update(product_info)
+        data.update(slow_data)
+        add_battery_energy(data)
+        if fault_records is not None:
+            data["fault_count"] = len(fault_records)
+            if fault_records:
+                data["latest_fault_desc"] = fault_records[-1]["desc"]
+                data["latest_fault_time"] = fault_records[-1]["time"]
+        bridge.publish(data, product_info)
+
+        # Optional history and settings must not delay the first live sample.
+        if start >= next_slow:
+            slow_data.update(read_slow(mb))
+            next_slow = start + cfg["slow_poll_interval"]
+        if start >= next_fault:
+            fault_records = read_fault_records(mb)
+            next_fault = start + FAULT_READ_INTERVAL
+        now = datetime.now()
+        if (not cfg["read_only"] and product_info.get("serial_number") and
+                (now.hour, now.minute) == (0, 5) and rtc_checked != now.date()):
+            rtc_checked = now.date()
+            mb.sync_rtc()
+        time.sleep(max(0, start + cfg["poll_interval"] - time.monotonic()))
 
 
 def main():
-    cfg=load_config(); setup_logging(cfg.get("log_level","INFO"))
-    slow=cfg.get("slow_poll_interval",DEFAULTS["slow_poll_interval"])
-    logging.info("="*58)
-    logging.info("  SRNE Invertor Modbus v3.0.1")
-    logging.info(f"  Log: {LOG_FILE}")
-    logging.info(f"  Port: {cfg['serial_port']} | Poll: {cfg['poll_interval']}s | Slow: {slow}s")
-    logging.info("="*58)
-
-    mq=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id="srne_invertor_addon")
-    mq.username_pw_set(cfg["mqtt_user"],cfg["mqtt_password"])
-    connected=False; mb_ref=[None]
-
-    def on_connect(c,u,f,rc,p=None):
-        nonlocal connected; connected=(rc==0)
-        logging.info(f"MQTT {'OK' if connected else f'FAIL rc={rc}'}")
-        if connected: c.subscribe(f"{cfg['mqtt_topic_prefix']}/cmd/#")
-    def on_disconnect(c,u,rc,p=None):
-        nonlocal connected; connected=False; logging.warning("MQTT deconectat")
-    def on_message(c,u,msg):
-        if mb_ref[0]: handle_cmd(mb_ref[0],msg.topic,msg.payload.decode(errors="ignore"))
-
-    mq.on_connect=on_connect; mq.on_disconnect=on_disconnect; mq.on_message=on_message
-
-    while True:
-        try: mq.connect(cfg["mqtt_host"],cfg["mqtt_port"],keepalive=60); break
-        except Exception as e: logging.error(f"MQTT: {e}. Retry 10s..."); time.sleep(10)
-    mq.loop_start(); time.sleep(2)
-
-    mb=ModbusRTU(cfg["serial_port"],device_addr=cfg["modbus_address"])
-    mb_ref[0]=mb
-    while True:
-        try: mb.connect(); break
-        except serial.SerialException as e: logging.error(f"Serial: {e}. Retry 15s..."); time.sleep(15)
-
-    logging.info("Citire product info...")
-    product_info=read_product_info(mb)
-    logging.info("Citire fault records (startup)...")
-    fault_records=read_fault_records(mb); last_fault_read=time.time()
-    if connected: publish_discovery(mq,cfg,product_info)
-
-    slow_cache={}; slow_cache.update(product_info); last_slow=0.0
-    logging.info("Citire slow registers (initial)...")
-    slow_data=read_slow(mb,slow_cache); slow_data.update(product_info); last_slow=time.time()
-    rtc_synced_date=None; errors=0; poll=int(cfg["poll_interval"]); slow_i=int(slow)
-    bat_v_ref_logged=False
-    logging.info(f"Polling: fast={poll}s slow={slow_i}s")
-
-    while True:
-        t0=time.time(); now=datetime.now()
-        today=now.date()
-        if now.hour==RTC_CHECK_HOUR and now.minute==RTC_CHECK_MINUTE and rtc_synced_date!=today:
-            rtc_synced_date=today; mb.sync_rtc()
-        if t0-last_slow>=slow_i:
-            slow_data=read_slow(mb,slow_cache); slow_data.update(product_info); last_slow=t0
-        if t0-last_fault_read>=FAULT_READ_INTERVAL:
-            fault_records=read_fault_records(mb); last_fault_read=t0
-
-        try:
-            data=read_fast(mb)
-            if data is None:
-                errors+=1; logging.warning(f"Citire critica esuata ({errors}/5)")
-                if errors>=5:
-                    logging.error("5 erori -> reconectare..."); mb.disconnect(); time.sleep(5); mb.connect(); errors=0
-            else:
-                errors=0; data.update(slow_data)
-
-                # --- Battery kWh = Ah * Vref / 1000 -------------------------
-                # Vref: 1) media(float,OD) 2) tip baterie 3) E003 nominal
-                bat_v_ref, bat_v_src = compute_bat_v_ref(data)
-                data["battery_v_ref_v"]             = bat_v_ref
-                data["battery_charge_total_kwh"]    = round(data.get("battery_charge_total_ah",0)    * bat_v_ref / 1000, 2)
-                data["battery_discharge_total_kwh"] = round(data.get("battery_discharge_total_ah",0) * bat_v_ref / 1000, 2)
-                if not bat_v_ref_logged:
-                    logging.info(f"Battery kWh Vref: {bat_v_src}")
-                    logging.info(f"  ChgTotal={data['battery_charge_total_kwh']}kWh "
-                                 f"DchgTotal={data['battery_discharge_total_kwh']}kWh")
-                    bat_v_ref_logged=True
-
-                # --- Fault info ----------------------------------------------
-                data["fault_count"]=len(fault_records)
-                if fault_records:
-                    latest=fault_records[-1]
-                    data["latest_fault_desc"]=latest["desc"]; data["latest_fault_time"]=latest["time"]
-                else:
-                    data["latest_fault_desc"]="None"; data["latest_fault_time"]="None"
-
-                # --- 7-day aliases -------------------------------------------
-                data["pv_energy_yesterday_kwh"]  =data.get("pv_energy_yesterday_kwh",0)
-                data["load_energy_yesterday_kwh"]=data.get("load_energy_yesterday_kwh",0)
-                data["bat_chg_yesterday_ah"]     =data.get("bat_chg_yesterday_ah",0)
-                data["bat_dischg_yesterday_ah"]  =data.get("bat_dischg_yesterday_ah",0)
-
-                if connected:
-                    publish_state(mq,cfg["mqtt_topic_prefix"],data)
-                    logging.info(
-                        f"SOC={data.get('battery_soc')}% "
-                        f"Vbat={data.get('battery_voltage')}V "
-                        f"Ibat={data.get('battery_current')}A "
-                        f"Ppv={data.get('pv_power')}W "
-                        f"Pac={data.get('ac_active_power')}W "
-                        f"Tdc={data.get('temp_dc_side')}C "
-                        f"State={data.get('machine_state')} "
-                        f"BatAzi={data.get('battery_charge_today_ah')}Ah "
-                        f"BatTot={data.get('battery_charge_total_ah')}Ah "
-                        f"({data.get('battery_charge_total_kwh')}kWh Vref={bat_v_ref}V)"
-                    )
-                else: logging.warning("MQTT neconectat")
-
-        except Exception as e: logging.exception(f"Eroare: {e}"); errors+=1
-        time.sleep(max(0,poll-(time.time()-t0)))
+    cfg = load_config()
+    logging.basicConfig(level=cfg["log_level"], stream=sys.stdout,
+                        format="%(asctime)s [%(levelname)s] %(message)s")
+    logging.info("SRNE Invertor Modbus v3.1.0 | port=%s baud=%s 8N1 slave=%s read_only=%s | state=%s/state",
+                 cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], cfg["read_only"], cfg["mqtt_topic_prefix"])
+    mb = ModbusRTU(cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], read_only=cfg["read_only"])
+    bridge = MqttBridge(cfg, mb)
+    bridge.start()
+    try:
+        while True:
+            try:
+                mb.connect()
+                poll_session(mb, bridge, cfg)
+            except (OSError, TTYError) as exc:  # unplug, busy/missing port
+                bridge.offline()
+                logging.error("Serial: %s. Reîncerc același port în 15 s.", exc)
+            finally:
+                mb.disconnect()
+            time.sleep(15)
+    finally:
+        bridge.stop()
 
 
-if __name__=="__main__":
-    try: main()
-    except KeyboardInterrupt: logging.info("Oprire."); sys.exit(0)
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

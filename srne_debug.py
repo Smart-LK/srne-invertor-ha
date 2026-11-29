@@ -2,19 +2,14 @@
 """
 srne_debug.py v1.4 - Diagnosticare SRNE Invertor Modbus RTU
 ============================================================
-Rulare din terminal SSH pe HA:
-  pip install pyserial
-  python3 /config/addons/srne_invertor/srne_debug.py /dev/ttyUSB1
+Unealtă standalone (Linux + pyserial), nu o instalare în /addons pe HAOS.
+Oprește add-on-ul înainte de a deschide portul. Portul WiFi/SmartESS rămâne gol.
+Pentru interpretarea câmpurilor folosește harta HF2450S80H din ha-srne-modbus.
 
-Output salvat in acelasi folder cu scriptul: srne_debug.log
-
-Exemple:
-  python3 srne_debug.py /dev/ttyUSB1              # test complet
-  python3 srne_debug.py --scan                    # scanare porturi
-  python3 srne_debug.py /dev/ttyUSB1 --reg 0x0100 15  # citire registri
-  python3 srne_debug.py /dev/ttyUSB1 --reg 0xE004 1   # machine state
-  python3 srne_debug.py /dev/ttyUSB1 --write 0xE208 2300  # scriere registru
-  python3 srne_debug.py /dev/ttyUSB1 --raw        # dump hex brut
+Diagnostic doar de citire (PORT este calea identificată a invertorului):
+  python3 srne_debug.py --scan
+  python3 srne_debug.py "$PORT" --addr 1 --baud 9600 --reg 0x0100 15
+Rezultatul este salvat lângă script, în srne_debug.log.
 
 Arhitectura bus:
   Portul USB-B al invertorului prezinta o interfata Modbus SLAVE (addr=1)
@@ -98,7 +93,7 @@ def to_signed16(val: int) -> int:
 def recv_slave_frame(ser, slave_addr, expected_regs, timeout=3.0):
     """
     Citeste bytes de pe bus si cauta un frame Modbus valid pentru slave_addr.
-    Orice byte cu alta adresa este ignorat (inclusiv traficul invertor->BMS).
+    Orice byte cu alta adresa este ignorat; nu conecta alt master pe acest bus.
 
     Frame normal FC03:  [addr][0x03][byte_count][data...][CRC_L][CRC_H]
     Frame exception:    [addr][0x83][exc_code][CRC_L][CRC_H]
@@ -202,9 +197,9 @@ def write_reg(ser, slave_addr, reg, value):
             resp.extend(chunk)
     if len(resp) >= 8:
         p(f"  RX ({len(resp)}b): {bytes(resp[:8]).hex(' ').upper()}")
-        crc_ok = struct.unpack("<H", bytes(resp[6:8]))[0] == crc16(bytes(resp[:6]))
-        p(f"  {'OK' if crc_ok else 'FAIL CRC'}")
-        return crc_ok
+        ok = bytes(resp) == request  # FC06: slave, registru, valoare și CRC
+        p(f"  {'OK' if ok else 'FAIL echo FC06'}")
+        return ok
     p(f"  FAIL raspuns scurt ({len(resp)}b)")
     return False
 
@@ -312,18 +307,12 @@ def parse_F02F(regs):
 def scan_ports():
     p("")
     p("=== Porturi seriale disponibile ==============================")
-    by_id_dir = "/dev/serial/by-id/"
-    if os.path.isdir(by_id_dir):
-        links = sorted(glob.glob(by_id_dir + "*"))
-        if links:
-            p("  /dev/serial/by-id/:")
-            for link in links:
-                p(f"    {os.path.basename(link)}")
-                p(f"      -> {os.path.realpath(link)}")
-        else:
-            p("  /dev/serial/by-id/ gol")
-    else:
-        p("  /dev/serial/by-id/ indisponibil")
+    for directory in ("/dev/serial/by-id", "/dev/serial/by-path"):
+        links = sorted(glob.glob(directory + "/*"))
+        if not links:
+            p(f"  {directory}: fără intrări")
+        for link in links:
+            p(f"  {link} -> {os.path.realpath(link)}")
     tty_list = sorted(glob.glob("/dev/ttyUSB*"))
     p(f"  ttyUSB: {', '.join(tty_list) if tty_list else 'niciun'}")
     p("")
@@ -335,17 +324,14 @@ def main():
         description="SRNE Modbus RTU Debug Tool v1.4",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-Exemple:
-  python3 srne_debug.py /dev/ttyUSB1
-  python3 srne_debug.py /dev/ttyUSB1 --reg 0x0100 15
-  python3 srne_debug.py /dev/ttyUSB1 --reg 0xE004 1
-  python3 srne_debug.py /dev/ttyUSB1 --write 0xE208 2300
+Exemple (doar citire; un singur master):
   python3 srne_debug.py --scan
+  python3 srne_debug.py "$PORT" --addr 1 --baud 9600 --reg 0x0100 15
 
 Log salvat langa script: srne_debug.log
         """
     )
-    parser.add_argument("port",   nargs="?", default="/dev/ttyUSB1")
+    parser.add_argument("port", nargs="?", help="calea USB-B identificată cu --scan")
     parser.add_argument("--addr", type=lambda x: int(x, 0), default=1)
     parser.add_argument("--baud", type=int, default=9600)
     parser.add_argument("--scan", action="store_true")
@@ -366,12 +352,14 @@ Log salvat langa script: srne_debug.log
         p(f"Log: {LOG_FILE}")
         return
 
+    if not args.port:
+        parser.error("Alege explicit portul USB al invertorului; --scan doar listează porturile.")
     p(f"  Port: {args.port} | Baud: {args.baud} 8N1 | Addr: {args.addr}")
     p("")
 
     try:
         ser = serial.Serial(args.port, args.baud, bytesize=8,
-                            parity=serial.PARITY_NONE, stopbits=1, timeout=0.1)
+                            parity=serial.PARITY_NONE, stopbits=1, timeout=0.1, exclusive=True)
         p(f"  Port deschis OK: {args.port}")
         p("")
     except serial.SerialException as e:
@@ -384,6 +372,8 @@ Log salvat langa script: srne_debug.log
     if args.reg:
         reg_start = int(args.reg[0], 0)
         count     = int(args.reg[1])
+        if not 1 <= count <= 32:
+            parser.error("FC03: numărul de registre trebuie să fie între 1 și 32")
         p(f"=== Citire 0x{reg_start:04X} x {count} registri ========================")
         regs = read_regs(ser, args.addr, reg_start, count)
         if regs:
@@ -395,6 +385,8 @@ Log salvat langa script: srne_debug.log
                 p(f"  [0x{reg_start+i:04X}]  {v:>6}  {s:>7}  0x{v:04X}  {v:016b}b")
         ser.close()
         p(f"\nLog: {LOG_FILE}")
+        if regs is None:
+            sys.exit(1)
         return
 
     # --- Scriere registru ---

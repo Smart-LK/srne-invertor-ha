@@ -8,14 +8,14 @@ Conform: MODBUS Protocol for Energy Storage Inverter v1.96 (2024)
 Testeaza toate blocurile de registri definite in protocol si raporteaza
 ce exista si ce returneaza exception pe hardware-ul conectat.
 
-Rulare:
+Rulare standalone, doar cu add-on-ul oprit. PORT = calea verificată a USB-B de pe invertor:
   pip install pyserial
-  python3 srne_scan.py /dev/ttyUSB1
-  python3 srne_scan.py /dev/ttyUSB1 --area all
-  python3 srne_scan.py /dev/ttyUSB1 --area product
-  python3 srne_scan.py /dev/ttyUSB1 --area live
-  python3 srne_scan.py /dev/ttyUSB1 --area stats
-  python3 srne_scan.py /dev/ttyUSB1 --area settings
+  python3 srne_scan.py "$PORT"
+  python3 srne_scan.py "$PORT" --area all
+  python3 srne_scan.py "$PORT" --area product
+  python3 srne_scan.py "$PORT" --area live
+  python3 srne_scan.py "$PORT" --area stats
+  python3 srne_scan.py "$PORT" --area settings
 
 Log salvat: srne_scan.log (langa script)
 
@@ -528,7 +528,7 @@ AREAS['all'] = (AREAS['product'] + AREAS['live'] +
 def main():
     setup_logger()
     parser = argparse.ArgumentParser(description="SRNE Full Register Scanner v1.0")
-    parser.add_argument("port",   nargs="?", default="/dev/ttyUSB1")
+    parser.add_argument("port", help="calea portului serial al invertorului")
     parser.add_argument("--addr", type=lambda x: int(x, 0), default=1)
     parser.add_argument("--baud", type=int, default=9600)
     parser.add_argument("--area", choices=list(AREAS.keys()), default="all")
@@ -545,7 +545,7 @@ def main():
 
     try:
         ser = serial.Serial(args.port, args.baud, bytesize=8,
-                            parity=serial.PARITY_NONE, stopbits=1, timeout=0.1)
+                            parity=serial.PARITY_NONE, stopbits=1, timeout=0.1, exclusive=True)
         p(f"  Port OK: {args.port}")
     except serial.SerialException as e:
         p(f"  FAIL: {e}")

@@ -7,18 +7,18 @@ Conform: MODBUS Protocol for Energy Storage Inverter v1.96 (Jan 2024)
 Testeaza TOATE sectiunile din protocol si raporteaza ce exista pe hardware.
 Log complet: srne_scan_v2.log langa script.
 
-Rulare:
+Rulare standalone, doar cu add-on-ul oprit. PORT = calea verificată a USB-B de pe invertor:
   pip install pyserial
-  python3 srne_scan_v2.py /dev/ttyUSB1               # toate sectiunile
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p00    # P00 product info
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p01    # P01 DC data
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p02    # P02 AC inverter data
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p03    # P03 device control
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p05    # P05 battery settings
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p07    # P07 inverter user settings
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p08    # P08 grid connection
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p09    # P09 power statistics
-  python3 srne_scan_v2.py /dev/ttyUSB1 --area p10    # P10 fault records (32x)
+  python3 srne_scan_v2.py "$PORT"               # toate sectiunile
+  python3 srne_scan_v2.py "$PORT" --area p00    # P00 product info
+  python3 srne_scan_v2.py "$PORT" --area p01    # P01 DC data
+  python3 srne_scan_v2.py "$PORT" --area p02    # P02 AC inverter data
+  python3 srne_scan_v2.py "$PORT" --area p03    # P03 device control
+  python3 srne_scan_v2.py "$PORT" --area p05    # P05 battery settings
+  python3 srne_scan_v2.py "$PORT" --area p07    # P07 inverter user settings
+  python3 srne_scan_v2.py "$PORT" --area p08    # P08 grid connection
+  python3 srne_scan_v2.py "$PORT" --area p09    # P09 power statistics
+  python3 srne_scan_v2.py "$PORT" --area p10    # P10 fault records (32x)
 
 Autor: Smart-LK / Claude Sonnet, mai 2026
 """
@@ -506,7 +506,7 @@ AREAS['all']=[scan_p00,scan_p01,scan_p02,scan_p03,scan_p05,scan_p07,scan_p08,sca
 def main():
     setup_logger()
     parser=argparse.ArgumentParser(description="SRNE Full Scanner v2.0 - Protocol v1.96")
-    parser.add_argument("port",nargs="?",default="/dev/ttyUSB1")
+    parser.add_argument("port", help="calea portului serial al invertorului")
     parser.add_argument("--addr",type=lambda x:int(x,0),default=1)
     parser.add_argument("--baud",type=int,default=9600)
     parser.add_argument("--area",choices=list(AREAS.keys()),default="all")
@@ -519,7 +519,7 @@ def main():
     p("="*65)
     p(f"  Port: {args.port} | Baud: {args.baud} | Addr: {args.addr} | Area: {args.area}")
     try:
-        ser=serial.Serial(args.port,args.baud,bytesize=8,parity=serial.PARITY_NONE,stopbits=1,timeout=0.1)
+        ser=serial.Serial(args.port,args.baud,bytesize=8,parity=serial.PARITY_NONE,stopbits=1,timeout=0.1,exclusive=True)
         p(f"  Port OK: {args.port}")
     except serial.SerialException as e:
         p(f"  FAIL: {e}"); sys.exit(1)
