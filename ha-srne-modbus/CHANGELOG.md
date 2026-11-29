@@ -1,5 +1,13 @@
 # Changelog — SRNE Invertor Modbus HA Addon
 
+## [3.3.0] — 2026-11-29
+
+- Vederea generală și MQTT indică bucla BMS. În buclă închisă configurată, atât SOC cât și tensiunea sunt etichetate **BMS prin invertor**. SOC este estimat de invertor când bucla este dezactivată. Datele neconfirmate și alarma activă 58 au stări distincte; ID-urile existente sunt păstrate.
+- Contor virtual **Import AC-in de la vecin (estimat)** în panou și HA Energy. Pornește la zero, persistă per invertor, separă consumatorii pe AC de încărcarea bateriei din AC și nu preia energia istorică a casei. Registrul de export nu este folosit. Pierderile nu sunt măsurate; folosește contorul fizic pentru decontare.
+- Panoul pornește în **R**; comutator temporar **R/W** după autorizarea `read_only: false`. Nu modifică permisiunile MQTT sau plafoanele de curent. Fără modificări la configurările existente.
+- **Export + import CSV** cu cinci coloane LCD și metadate dată, tip/model, APP și BootApp. Previzualizare fără scriere, verificare model/versiuni, confirmare pe rând, verificarea valorii inițiale și recitire după comandă. Nu se importă praguri de protecție, RTC, BMS sau operații de service.
+- [Utilizare și limite de măsurare](PANEL.md). Teste pe registre/USB simulate, broker MQTT și panou în browser; nu reprezintă test de scriere pe un invertor fizic.
+
 ## [3.2.0] — 2026-11-29
 
 - Panou LCD în română prin Ingress HA (butonul **Deschide interfața web**). Blocuri AC, panouri, baterie, protecții, erori și energie. Nume cu `_NN`, opțiuni cu marcajul de pe LCD, valori citite separat de cele solicitate. Fără configurare de dashboard și fără port expus în LAN.

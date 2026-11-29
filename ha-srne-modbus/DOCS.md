@@ -8,19 +8,19 @@
 2. În **Setări → Sistem → Hardware → Tot hardware-ul**, identifică portul care corespunde cablului **USB-A (Wyse) ↔ USB-B pătrat (invertor)**, nu adaptorului JBD. Dacă nu e clar, oprește add-on-ul și compară lista înainte/după scoaterea și reconectarea **doar a USB-ului de monitorizare**. Nu întrerupe RS485-ul bateriei. Folosește calea reală `/dev/serial/by-id/...`; pentru CH340 fără identificator unic, `/dev/serial/by-path/...` cu același port USB fizic. `/dev/ttyUSBn` este ultima soluție: numărul se poate schimba după reboot. Nu ghici `/dev/ttyUSB1`.
 3. **Un singur master**: oprește orice scaner, a doua instanță a add-on-ului sau altă integrare care ar deschide același port. Mufa RS485 WiFi / SmartESS a invertorului rămâne **goală**. JBD ↔ invertor rămâne pe **RS485, protocol SRNE**, nu Pylontech. Acesta nu este protocolul PI30.
 4. Verifică dacă Mosquitto rulează și integrarea **MQTT** din **Setări → Dispozitive și servicii** este conectată la același broker. La **MQTT → Configurare → Ascultă un subiect**, pornește ascultarea pe `srne/state` (înlocuiește `srne` dacă ai alt `mqtt_topic_prefix`). Nu folosi „Publică”.
-5. Consultă **Aplicații/Add-ons → SRNE Invertor Modbus → Jurnal**. Dacă e necesar, corectează calea în Configurare, salvează și repornește **doar add-on-ul**. Dezactivează temporar automatizările care trimit comenzi. Nu proba butoanele Pornire/Oprire, Egalizare, Șterge Faulturi sau Șterge Statistici. **3.0.1 nu are opțiunea `read_only` și poate sincroniza ceasul automat**; pentru o probă strict fără scrieri folosește 3.2.0 în modul implicit.
+5. Consultă **Aplicații/Add-ons → SRNE Invertor Modbus → Jurnal**. Dacă e necesar, corectează calea în Configurare, salvează și repornește **doar add-on-ul**. Dezactivează temporar automatizările care trimit comenzi. Nu proba butoanele Pornire/Oprire, Egalizare, Șterge Faulturi sau Șterge Statistici. **3.0.1 nu are opțiunea `read_only` și poate sincroniza ceasul automat**; pentru o probă strict fără scrieri folosește 3.3.0 în modul implicit.
 6. Așteaptă inițializarea (3.0.1 citește inclusiv 32 de înregistrări de istoric înainte de prima stare), apoi cel puțin **două intervale de polling** (implicit 30 s fiecare). Caută două mesaje JSON pe `srne/state` cu `timestamp` diferit, `battery_soc`, `battery_voltage` și `pv_voltage`. Tensiunea trebuie să fie plauzibilă față de afișaj; puterea PV poate fi zero noaptea. Starea nu este retained, deci abonează-te înaintea probei.
 
 ### Cum localizezi întreruperea
 
 | Ce observi | Ce verifici în continuare |
 |---|---|
-| Aplicația nu pornește / `No such file`, `Permission denied`, `busy` | Jurnalul add-on-ului și, dacă nu pornește containerul, **Setări → Sistem → Jurnale → Supervisor**. Verifică portul expus și cine îl folosește. 3.0.1 declară trei căi `/dev/ttyUSB*` fixe; 3.2.0 folosește acces UART, fără lista fixă. |
+| Aplicația nu pornește / `No such file`, `Permission denied`, `busy` | Jurnalul add-on-ului și, dacă nu pornește containerul, **Setări → Sistem → Jurnale → Supervisor**. Verifică portul expus și cine îl folosește. 3.0.1 declară trei căi `/dev/ttyUSB*` fixe; 3.3.0 folosește acces UART, fără lista fixă. |
 | `Serial OK`, apoi `Timeout FC03 0x0100x15` | `Serial OK` înseamnă doar port **deschis**. Verifică portul invertorului, cablul USB de date, **9600, 8N1, adresa 1**, lipsa altui master. Nu încerca Pylontech sau alte protocoale BMS. |
 | `Exception FC03 ... 0x02` doar pe un registru opțional | Există răspuns Modbus; adresa/blocul nu e suportat. Compară cu blocul DC `0x0100 × 15`, nu cu o scanare generală. |
-| `MQTT FAIL`, `Not authorized` sau broker inaccesibil | Verifică autentificarea, `mqtt_host` și `mqtt_port`. Mosquitto HAOS este de obicei `core-mosquitto:1883`. Cu 3.2.0 citirile seriale se văd în jurnal și când brokerul lipsește. |
-| `MQTT OK` dar niciun JSON nou | Conectarea la broker nu confirmă Modbus. Caută `FC03 OK` (3.2.0) / `SOC=... Vbat=...` (3.0.1); verifică prefixul exact, brokerul și permisiunile MQTT de publicare/abonare. |
-| JSON nou, dar senzor „Necunoscut” | Deschide **MQTT Info** pe senzor: `state_topic` trebuie să coincidă cu topicul ascultat, iar cheia din `value_template` să existe în JSON. Verifică MQTT Discovery în integrare, prefixul (`homeassistant` implicit), câmpul `availability_topic` în 3.2.0 și jurnalul integrării MQTT. |
+| `MQTT FAIL`, `Not authorized` sau broker inaccesibil | Verifică autentificarea, `mqtt_host` și `mqtt_port`. Mosquitto HAOS este de obicei `core-mosquitto:1883`. Cu 3.3.0 citirile seriale se văd în jurnal și când brokerul lipsește. |
+| `MQTT OK` dar niciun JSON nou | Conectarea la broker nu confirmă Modbus. Caută `FC03 OK` (3.3.0) / `SOC=... Vbat=...` (3.0.1); verifică prefixul exact, brokerul și permisiunile MQTT de publicare/abonare. |
+| JSON nou, dar senzor „Necunoscut” | Deschide **MQTT Info** pe senzor: `state_topic` trebuie să coincidă cu topicul ascultat, iar cheia din `value_template` să existe în JSON. Verifică MQTT Discovery în integrare, prefixul (`homeassistant` implicit), câmpul `availability_topic` în 3.3.0 și jurnalul integrării MQTT. |
 
 **Probă serială opțională, fără MQTT:** numai dacă ai deja un mediu Linux cu acces la port, `pyserial` și scriptul `srne_debug.py` din repo. Oprește add-on-ul (și orice alt master pe acel port). `python3 srne_debug.py --scan` doar listează porturile. Cu `PORT` setat la calea reală, `python3 srne_debug.py "$PORT" --addr 1 --baud 9600 --reg 0x0100 15` face o singură citire FC03 și afișează valorile brute. Un răspuns cu CRC valid izolează testul de HA/MQTT. Nu folosi `--write`. Închide scriptul înainte de repornirea add-on-ului. Nu trebuie instalat Python pe HAOS pentru pașii normali de mai sus.
 
@@ -28,11 +28,11 @@ Pentru ajutor sunt suficiente: calea USB aleasă, versiunea add-on-ului, 20–30
 
 ## 2. Actualizare în loc sau instalare nouă
 
-Folosește magazinul HAOS, **nu** copii în `/addons`. URL: `https://github.com/Smart-LK/srne-invertor-ha`. Dacă ai deja acest repo, reîncarcă magazinul / caută actualizări și alege **Actualizare la 3.2.0** cu backup. Nu schimba URL-ul depozitului sau calea USB care funcționează. Slug-ul rămâne `srne_invertor`; nu schimba prefixele existente. Pentru instalare nouă: **Magazin → ⋮ → Depozite → adaugă URL → SRNE Invertor Modbus → Instalează**.
+Folosește magazinul HAOS, **nu** copii în `/addons`. URL: `https://github.com/Smart-LK/srne-invertor-ha`. Dacă ai deja acest repo, reîncarcă magazinul / caută actualizări și alege **Actualizare la 3.3.0** cu backup. Nu schimba URL-ul depozitului sau calea USB care funcționează. Slug-ul rămâne `srne_invertor`; nu schimba prefixele existente. Pentru instalare nouă: **Magazin → ⋮ → Depozite → adaugă URL → SRNE Invertor Modbus → Instalează**.
 
 **Important:** 3.0.1 a conținut credențiale MQTT implicite publice. Dacă le-ai folosit, schimbă parola la sursă (contul folosit de Mosquitto) și în toți clienții care folosesc acel cont. Actualizarea codului **nu** schimbă parola brokerului sau opțiunile deja salvate. Folosește propriul cont MQTT; nu lăsa credențialele în repo sau jurnale.
 
-| Opțiune (3.2.0) | Alegere pentru prima probă |
+| Opțiune (3.3.0) | Alegere pentru prima probă |
 |---|---|
 | `serial_port` | Calea reală identificată la pasul 1; obligatorie la o instalare nouă. |
 | `baud_rate`, `modbus_address` | `9600`, `1`. `modbus_address` este slave ID și păstrează numele din 3.0.1. 8 biți, fără paritate, 1 stop. |
@@ -45,7 +45,7 @@ Folosește magazinul HAOS, **nu** copii în `/addons`. URL: `https://github.com/
 | `mqtt_topic_prefix`, `ha_discovery_prefix` | `srne`, `homeassistant` implicit; păstrează valorile reale din instalația ta. |
 | `log_level` | `INFO` (temporar `DEBUG` pentru diagnostic). |
 
-Salvează, pornește aplicația și repetă proba din §1. În 3.2.0, `srne/availability` devine `online` după o citire validă și `offline` la pierderea legăturii (inclusiv last will MQTT). Discovery se publică după citirea seriei și se reia după reconectarea la broker. Verifică din nou `srne/state` după o repornire a add-on-ului, fără a schimba portul sau a acționa invertorul.
+Salvează, pornește aplicația și repetă proba din §1. În 3.3.0, `srne/availability` devine `online` după o citire validă și `offline` la pierderea legăturii (inclusiv last will MQTT). Discovery se publică după citirea seriei și se reia după reconectarea la broker. Verifică din nou `srne/state` după o repornire a add-on-ului, fără a schimba portul sau a acționa invertorul.
 
 ## 3. Ce sunt cele trei intrări din Dispozitive?
 
@@ -59,7 +59,13 @@ Dacă proba eșuează, oprește **doar** add-on-ul, păstrează jurnalul și res
 
 Apasă **Deschide interfața web** în pagina **SRNE Invertor Modbus**. Nu se copiază fișiere în HA. În modul implicit, compară, de exemplu, `Prioritate alimentare consumatori_01` și `Surse pentru încărcarea bateriei_06` cu opțiunile de pe LCD. La **Erori** vezi textele active separat de înregistrările mai vechi. La **Energie**, kWh de baterie și Vref sunt estimări; kWh PV/sarcină și Ah baterie sunt contoarele invertorului.
 
-Scrierile sunt **opționale**: `read_only: false`, salvează și repornește add-on-ul. Schimbă doar un parametru pe care intenționezi să-l modifici. Panoul cere confirmare și arată rezultatul recitirii. Istoricul poate fi șters separat, fără resetare sau oprire. Lasă `allow_service_commands: false` pentru utilizare normală; nu e necesar pentru panou. RTC nu se mai scrie automat. **[Lista meniurilor, explicația fiecărei protecții și a estimărilor](https://github.com/Smart-LK/srne-invertor-ha/blob/main/ha-srne-modbus/PANEL.md)**.
+**3.3.0 față de 3.2.0:** verifică în antet **Buclă închisă configurată · RS485** și cele două etichete **BMS prin invertor** dacă aceasta este configurația raportată de aparat. Cu BMS dezactivat, doar SOC este „estimat de invertor”. La alarmă activă 58 / date lipsă apare o indicație separată. Nu umbla la cablul BMS ca să testezi.
+
+În **Energie** găsești **Import AC-in de la vecin (estimat)**. În HA Energy adaugă acest senzor la **Rețea electrică → Consum**, nu producția PV sau consumul total al casei. Așteaptă citirea contoarelor și Vref; indexul începe la zero, fără a factura consum anterior. Păstrează `/data` în backup. Compară diferențele de index cu contorul fizic pe aceeași perioadă și folosește-l pe cel fizic pentru decontare.
+
+În **Setări CSV** poți descărca un instantaneu și previzualiza un import **fără scrieri**. Fișierul are cinci coloane, plus metadate în rânduri separate (data exportului, tip/model, APP, BootApp). Se aplică numai rândurile permise, individual.
+
+Scrierile sunt **opționale**: `read_only: false`, salvează și repornește **doar add-on-ul**. În interfața web apasă **Activează R/W…** și confirmă (5 minute sau **Revino la R**). Acest comutator nu blochează comenzile MQTT autorizate în Configurare. Schimbă doar un parametru pe care intenționezi să-l modifici. Panoul cere confirmare și arată rezultatul recitirii. Istoricul poate fi șters separat, fără resetare sau oprire. Lasă `allow_service_commands: false` pentru utilizare normală; nu e necesar pentru panou. RTC nu se mai scrie automat. **[Lista meniurilor, explicația fiecărei protecții și a estimărilor](https://github.com/Smart-LK/srne-invertor-ha/blob/main/ha-srne-modbus/PANEL.md)**.
 
 ### Compatibilitate cu MQTT
 

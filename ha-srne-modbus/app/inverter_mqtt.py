@@ -27,8 +27,11 @@ except ImportError:
 import paho.mqtt.client as mqtt
 import serial
 
+from battery_source import LABELS, provenance
 from energy import BatteryEnergy
-from panel import (BY_COMMAND, CURRENT_LIMITS, LIMIT_BY_COMMAND, ON_OFF, SETTINGS,
+from grid_meter import GridImportMeter, counter32
+from panel_session import PanelSession
+from panel import (BY_COMMAND, CURRENT_LIMITS, LIMIT_BY_COMMAND, MODEL, ON_OFF, PANEL_COMMANDS, SETTINGS,
                    active_faults, catalog, fault_text, supported_profile)
 from panel_web import start_ingress
 
@@ -97,7 +100,6 @@ def _fc16(addr, reg, values):
     return pdu + struct.pack("<H", _crc16(pdu))
 
 def _s16(v): return v if v < 0x8000 else v - 0x10000
-def _u32(lo, hi): return (hi << 16) | lo
 def _dec_str(regs): return ''.join(chr(r&0xFF) if 32<=r&0xFF<127 else '' for r in regs).strip()
 def _is_unset(v): return v in (0x7FFF, 0xFFFF)
 
@@ -279,7 +281,7 @@ def parse_p01_dc(regs: list) -> dict:
     ibat=_s16(r(0x0102)); cs=r(0x010B)&0xFF
     return {
         "battery_soc":              r(0x0100) if r(0x0100) <= 100 else None,
-        "battery_voltage":          round(r(0x0101)*0.1, 1),
+        "battery_voltage":          None if _is_unset(r(0x0101)) else round(r(0x0101)*0.1, 1),
         "battery_current":          round(ibat*0.1, 1),
         "pv_voltage":               round(r(0x0107)*0.1, 1),
         "pv_current":               round(r(0x0108)*0.1, 1),
@@ -336,13 +338,12 @@ def parse_f02c(regs: list) -> dict:
 
 
 def parse_f034(regs: list) -> dict:
-    def r(i): return regs[i] if i<len(regs) else 0
-    return {
-        "battery_charge_total_ah":    _u32(r(0),r(1)),
-        "battery_discharge_total_ah": _u32(r(2),r(3)),
-        "pv_energy_total_kwh":        round(_u32(r(4),r(5))*0.1, 1),
-        "load_energy_total_kwh":      round(_u32(r(6),r(7))*0.1, 1),
-    }
+    result = {}
+    for idx, key in enumerate(("battery_charge_total_ah", "battery_discharge_total_ah", "pv_energy_total_kwh", "load_energy_total_kwh")):
+        value = counter32(regs, 2 * idx)
+        if value is not None:
+            result[key] = value / 10 if key.endswith("_kwh") else value
+    return result
 
 
 def parse_f000_history(regs: list) -> dict:
@@ -364,13 +365,12 @@ def parse_f01c_history(regs: list) -> dict:
 
 
 def parse_f03c(regs: list) -> dict:
-    def r(i): return regs[i] if i<len(regs) else 0
-    return {
-        "grid_charge_today_ah": r(0),
-        "grid_load_today_kwh":  round(r(1)*0.1, 1),
-        "inv_work_today_min":   r(2),
-        "grid_work_today_min":  r(3),
-    }
+    result = {}
+    for i, (key, scale) in enumerate((("grid_charge_today_ah", 1), ("grid_load_today_kwh", 10),
+                                      ("inv_work_today_min", 1), ("grid_work_today_min", 1))):
+        if i < len(regs) and not _is_unset(regs[i]):
+            result[key] = regs[i] if scale == 1 else regs[i] / scale
+    return result
 
 
 def parse_battery_settings(r1, r2, r3) -> dict:
@@ -481,9 +481,9 @@ def read_product_info(mb: ModbusRTU) -> dict:
     time.sleep(0.1)
     r=mb.read_registers(0x0014,3)
     if r:
-        info["fw_app_version"] =round(r[0]/100,2)
-        info["fw_boot_version"]=round(r[1]/100,2)
-        info["hw_ctrl_version"]=round(r[2]/100,2)
+        for key, word in zip(("fw_app_version", "fw_boot_version", "hw_ctrl_version"), r):
+            if word and not _is_unset(word):
+                info[key] = round(word / 100, 2)
     time.sleep(0.1)
     r=mb.read_registers(0x001A,2)
     if r: info["model_code"]=r[1]
@@ -548,9 +548,6 @@ def read_slow(mb: ModbusRTU, model: dict) -> dict:
     r3=mb.read_registers(*BLOCKS["battery_timers"])
     result.update(battery_thresholds(model.get("bat_nominal_volt_v"), r2, r3)); time.sleep(0.12)
     result["slow_read_at"] = datetime.now().isoformat(timespec="seconds")
-    ri3 = mb.read_registers(*BLOCKS["inverter_bms"])
-    if ri3 and not _is_unset(ri3[7]):
-        result["bms_protocol"] = ri3[7]
     return result
 
 # --- MQTT + HA Discovery ------------------------------------------------------
@@ -559,7 +556,7 @@ def read_slow(mb: ModbusRTU, model: dict) -> dict:
 # sc_override: None=auto, "total_increasing", "measurement", ""=no state_class
 SENSORS = [
     # Battery
-    ("battery_soc","%","battery","SOC baterie (estimat, raportat de invertor)","mdi:battery",None,0,None),
+    ("battery_soc","%","battery","SOC baterie","mdi:battery",None,0,None),
     ("battery_voltage","V","voltage","Tensiune Baterie","mdi:battery-charging",None,1,None),
     ("battery_current","A","current","Curent Baterie","mdi:current-dc",None,1,None),
     ("battery_charge_today_ah","Ah",None,"Incarcare Bat Azi","mdi:battery-arrow-up",None,0,"measurement"),
@@ -618,6 +615,11 @@ SENSORS = [
     ("bat_under_volt_v","V","voltage","Prag avertizare subtensiune baterie_14","mdi:battery-low","diagnostic",1,""),
     # Vref diagnostic - tensiunea de referinta folosita la calculul kWh
     ("battery_v_ref_v","V","voltage","Tensiune de referință pentru energie (estimată)","mdi:calculator","diagnostic",1,""),
+    ("bms_loop_status",None,None,"Buclă BMS","mdi:connection",None,None,""),
+    ("neighbor_import_total_kwh","kWh","energy","Import AC-in de la vecin (estimat)","mdi:transmission-tower-import",None,3,"total_increasing"),
+    ("neighbor_meter_status",None,None,"Stare contor virtual AC-in","mdi:counter","diagnostic",None,""),
+    ("grid_load_today_kwh","kWh","energy","Consumatori din rețea astăzi","mdi:home-import-outline","diagnostic",1,""),
+    ("grid_charge_today_ah","Ah",None,"Încărcare din rețea astăzi","mdi:battery-arrow-up","diagnostic",0,""),
     # Faults
     ("fault_count",None,None,"Număr de erori în istoric","mdi:alert-circle","diagnostic",0,""),
     ("latest_fault_desc",None,None,"Ultima eroare datată","mdi:alert","diagnostic",None,""),
@@ -638,6 +640,8 @@ SENSORS = [
 # Friendly names can evolve; keep predictable defaults on new installs too.
 # HA keeps registry IDs for existing unique_ids, including user customisations.
 SENSOR_IDS = {
+    "battery_voltage": "tensiune_baterie", "bms_loop_status": "bucla_bms",
+    "neighbor_import_total_kwh": "import_vecin_estimat", "neighbor_meter_status": "stare_contor_ac_in",
     "battery_soc": "soc_baterie", "battery_charge_total_kwh": "incarcare_bat_total_kwh",
     "battery_discharge_total_kwh": "descarcare_bat_total_kwh", "power_factor": "factor_putere",
     "battery_v_ref_v": "vref_bat_kwh_calc", "bat_type": "tip_baterie",
@@ -655,14 +659,14 @@ def _make_device(pi: dict) -> dict:
     # (model-based) device just because one FC03 read timed out at boot.
     sn = pi["serial_number"]
     device = {"identifiers": [f"srne_{sn}"], "name": "SRNE Invertor",
-              "model": "HF2450S80H (Easun ISI Max II 3.6kW/24V)",
+              "model": MODEL,
               "manufacturer": "SRNE Solar", "serial_number": sn}
     if "fw_app_version" in pi:
         device["sw_version"] = f"APP V{pi['fw_app_version']}"
     return device
 
 
-def publish_discovery(client, cfg: dict, pi: dict):
+def publish_discovery(client, cfg: dict, pi: dict, bms_link="unknown", *, battery_only=False):
     prefix = cfg["ha_discovery_prefix"]
     base = cfg["mqtt_topic_prefix"]
     state, cmd = f"{base}/state", f"{base}/cmd"
@@ -674,10 +678,22 @@ def publish_discovery(client, cfg: dict, pi: dict):
         controls["availability_template"] = "offline"
 
     for key,unit,dc,name,icon,ent_cat,precision,sc_override in SENSORS:
+        if key in ("battery_soc", "battery_voltage"):
+            name = LABELS.get(bms_link, LABELS["unknown"])[0 if key == "battery_soc" else 1]
+        elif battery_only:
+            continue
         p={**common, "name":name,"unique_id":f"srne_{key}","state_topic":state,
            "value_template":f"{{{{ value_json.get('{key}') }}}}","icon":icon}
         if key in SENSOR_IDS:
             p["default_entity_id"] = f"sensor.srne_invertor_{SENSOR_IDS[key]}"
+        if key in ("battery_soc", "battery_voltage"):
+            p["json_attributes_topic"] = state
+            p["json_attributes_template"] = "{{ {'bucla_bms': value_json.get('bms_loop_status'), 'interfata': value_json.get('bms_interface_code')} | tojson }}"
+        if key == "neighbor_import_total_kwh":
+            p["json_attributes_topic"] = state
+            p["json_attributes_template"] = ("{{ {'de_la': value_json.get('neighbor_meter_since'), 'sursa': value_json.get('neighbor_meter_status'), "
+                                             "'consumatori_kwh': value_json.get('neighbor_load_kwh'), 'incarcare_ah': value_json.get('neighbor_charge_ah'), "
+                                             "'vref_v': value_json.get('neighbor_meter_vref_v')} | tojson }}")
         if key in ("panel_access", "fault_count"):
             # Attach only the small menu/history object, never the whole state.
             attr, field = ("parametri", "panel") if key == "panel_access" else ("inregistrari", "fault_history")
@@ -694,6 +710,9 @@ def publish_discovery(client, cfg: dict, pi: dict):
             elif unit in ("W","VA","V","A","%","Hz","\u00b0C","Ah","min"): p["state_class"]="measurement"
         elif sc_override: p["state_class"]=sc_override
         client.publish(f"{prefix}/sensor/srne_{key}/config",json.dumps(p),retain=True)
+
+    if battery_only:
+        return
 
     client.publish(f"{prefix}/binary_sensor/srne_fault_active/config",json.dumps({
         "name":"Fault Activ Invertor","unique_id":"srne_fault_active",
@@ -789,6 +808,8 @@ class Request:
     value: int
     generation: int
     deadline: float
+    lease: str | None = None  # MQTT requests are independent of the Ingress permission
+    expected: int | None = None  # precondition on an imported setting
 
 
 def read_setting(mb, register):
@@ -801,7 +822,7 @@ def read_setting(mb, register):
     return regs[register - start] if regs and len(regs) == count else None
 
 
-def change_setting(mb, setting, target, permitted):
+def change_setting(mb, setting, target, permitted, expected=None):
     reg = setting.register
     current = read_setting(mb, reg)
     enum = setting.command in BY_COMMAND
@@ -813,6 +834,8 @@ def change_setting(mb, setting, target, permitted):
         return f"Meniu {setting.number}: valoare curentă necitită/nesuportată; nu am scris."
     if current == target:
         return f"Meniu {setting.number}: deja {display(current)} (citit, fără scriere)."
+    if expected is not None and current != expected:
+        return f"Meniu {setting.number}: valoarea s-a schimbat după previzualizare; nu am scris. Reîncarcă CSV-ul."
     if not permitted():
         return "Comandă expirată sau conexiune schimbată; nu am scris."
     ack = mb.write_register(reg, target)
@@ -833,7 +856,7 @@ def perform_command(mb, bridge, request, records):
         return records
     setting = BY_COMMAND.get(key) or LIMIT_BY_COMMAND.get(key)
     if setting is not None:
-        message = change_setting(mb, setting, value, permitted)
+        message = change_setting(mb, setting, value, permitted, request.expected)
     elif key == "sync_clock":
         message = mb.sync_rtc(permitted)
     else:
@@ -866,6 +889,8 @@ class MqttBridge:
         self.sample = (0, {})
         self.last_result = None
         self.menu = catalog(cfg)
+        self.panel = PanelSession()
+        self.discovered_bms_link = None
         self.base = cfg["mqtt_topic_prefix"]
         self.availability = f"{self.base}/availability"
         self.discovery_pending = Event()
@@ -893,6 +918,7 @@ class MqttBridge:
     def disarm(self):
         self.ready_for_commands.clear()
         self.generation += 1
+        self.panel.revoke()
         try:
             cancelled = self.pending.get_nowait()
             self.report(f"{cancelled.key}: comandă anulată la schimbarea conexiunii; nu am scris.")
@@ -940,22 +966,33 @@ class MqttBridge:
         return (not self.cfg["read_only"] and self.ready_for_commands.is_set() and self.client.is_connected()
                 and bool(self.fresh_sample().get("panel_writable")))
 
-    def snapshot(self):
-        return {"data": self.fresh_sample(), "menu": self.menu, "writable": self.writable(),
+    def snapshot(self, lease=None):
+        allowed = self.writable()
+        seconds = self.panel.seconds(lease) if allowed else 0
+        return {"data": self.fresh_sample(), "menu": self.menu, "writable": bool(seconds),
+                "can_unlock": allowed, "edit_seconds": seconds, "read_only": self.cfg["read_only"],
                 "mqtt": self.client.is_connected(), "result": self.last_result}
 
-    def submit(self, key, payload):
+    def submit_panel(self, key, payload, lease, expected=None):
+        if key not in PANEL_COMMANDS:
+            raise ValueError("Comandă de panou nepermisă.")
+        if not self.panel.seconds(lease):
+            raise RuntimeError("Panoul este în modul R. Activează R/W înainte de a aplica.")
+        self.submit(key, payload, lease=lease, expected=expected)
+
+    def submit(self, key, payload, *, lease=None, expected=None):
         generation = self.generation
         if not self.writable():
             raise RuntimeError("Scrieri blocate: verifică modul de acces, profilul, USB și MQTT.")
         value = command_value(key, payload, self.cfg)
         try:
-            self.pending.put_nowait(Request(key, value, generation, time.monotonic() + 15))
+            self.pending.put_nowait(Request(key, value, generation, time.monotonic() + 15, lease, expected))
         except Full:
             raise RuntimeError("Altă comandă așteaptă deja.") from None
 
     def permits(self, request):
-        return self.writable() and self.generation == request.generation and time.monotonic() < request.deadline
+        return (self.writable() and self.generation == request.generation and time.monotonic() < request.deadline
+                and (request.lease is None or bool(self.panel.seconds(request.lease))))
 
     def wait_command(self, timeout):
         try:
@@ -971,9 +1008,14 @@ class MqttBridge:
         if not self.client.is_connected():
             logging.warning("Citire Modbus OK, dar MQTT neconectat")
             return
-        if self.discovery_pending.is_set() and product_info.get("serial_number"):
-            self.discovery_pending.clear()
-            publish_discovery(self.client, self.cfg, product_info)
+        if product_info.get("serial_number"):
+            link = data.get("bms_link", "unknown")
+            if self.discovery_pending.is_set():
+                self.discovery_pending.clear()
+                publish_discovery(self.client, self.cfg, product_info, link)
+            elif link != self.discovered_bms_link:
+                publish_discovery(self.client, self.cfg, product_info, link, battery_only=True)
+            self.discovered_bms_link = link
         self.client.publish(f"{self.base}/state", json.dumps(data), retain=False)
         self.client.publish(self.availability, "online", qos=1, retain=True)
         if data["panel_writable"]:
@@ -998,9 +1040,10 @@ def poll_session(mb, bridge, cfg):
     product_info = None
     slow_data = {}
     battery_energy = BatteryEnergy()
+    grid_meter = GridImportMeter()
     fault_records = None
     next_slow = next_fault = 0
-    previous_codes = None
+    previous_codes = previous_bms_status = None
 
     while True:
         start = time.monotonic()
@@ -1009,7 +1052,7 @@ def poll_session(mb, bridge, cfg):
             raise serial.SerialException("Fără date FC03 la 0x0100; verifică portul USB-B, adresa și masterul unic")
         logging.info("FC03 OK: SOC=%s%% Vbat=%s V, PV=%s V", data["battery_soc"],
                      data["battery_voltage"], data["pv_voltage"])
-        if product_info is None or not all(product_info.get(k) for k in ("serial_number", "model_code", "fw_app_version")):
+        if product_info is None or not all(product_info.get(k) for k in ("serial_number", "model_code", "fw_app_version", "fw_boot_version")):
             updated = {**(product_info or {}), **{k: v for k, v in read_product_info(mb).items() if v}}
             if updated != product_info:
                 bridge.discovery_pending.set()
@@ -1020,7 +1063,16 @@ def poll_session(mb, bridge, cfg):
         data.update(product_info)
         data.update(slow_data)
         data.update(read_panel(mb))
+        # Read E215 and the active fault slots in the SAME poll. A slow-cached
+        # enabled bit alone is not proof of BMS traffic.
+        settings = mb.read_registers(*BLOCKS["inverter_bms"]) if supported_profile(product_info) else None
+        data.update(provenance(settings, data.get("fault_codes_raw")))
+        if data["bms_loop_status"] != previous_bms_status:
+            previous_bms_status = data["bms_loop_status"]
+            logging.info("Baterie: %s", previous_bms_status)
         battery_energy.apply(data)
+        if supported_profile(product_info):
+            grid_meter.apply(data, lambda: mb.read_registers(*BLOCKS["grid_import_totals"]))
         data.update(history_state(fault_records))
         bridge.publish(data, product_info)
 
@@ -1056,7 +1108,7 @@ def main():
     cfg = load_config()
     logging.basicConfig(level=cfg["log_level"], stream=sys.stdout,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    logging.info("SRNE Invertor Modbus v3.2.0 | port=%s baud=%s 8N1 slave=%s read_only=%s | state=%s/state",
+    logging.info("SRNE Invertor Modbus v3.3.0 | port=%s baud=%s 8N1 slave=%s read_only=%s | state=%s/state",
                  cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], cfg["read_only"], cfg["mqtt_topic_prefix"])
     mb = ModbusRTU(cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], read_only=cfg["read_only"])
     bridge = MqttBridge(cfg)

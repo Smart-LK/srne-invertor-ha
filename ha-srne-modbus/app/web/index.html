@@ -17,9 +17,14 @@
         </div>
         <div class="status">
           <strong id="access">Se conectează…</strong><small id="link">USB-B · Modbus RTU</small>
+          <button id="edit-mode" aria-pressed="false" disabled>Activează R/W…</button>
         </div>
       </header>
       <section id="metrics" aria-label="Măsurători și estimări"></section>
+      <div class="overview">
+        <strong id="bms-status">Stare buclă BMS necitită</strong>
+        <small id="mode-help">Panoul pornește în modul citire.</small>
+      </div>
       <nav id="tabs" aria-label="Secțiuni panou"></nav>
       <aside aria-live="polite">
         <p class="eyebrow">REZULTAT COMANDĂ</p>
@@ -49,6 +54,17 @@
       </section>
       <section class="sheet" id="energy" hidden>
         <div class="section-head">
+          <p class="eyebrow">ALIMENTARE DE REZERVĂ · AC-IN</p>
+          <h2>Contor virtual · import de la vecin</h2>
+          <p class="index" id="neighbor-index">Necitit</p>
+          <p id="meter-info"></p>
+          <p>
+            Estimare pentru intrarea AC a invertorului: consumatori pe rețea + încărcare baterie din rețea.
+            Este import „de la vecin” numai cât vecinul este sursa AC-in. Pierderile pe cablu, în încărcător
+            și consumul propriu nu sunt măsurate. Pentru decontare folosește contorul fizic.
+          </p>
+        </div>
+        <div class="section-head">
           <p class="eyebrow">ENERGIE</p>
           <h2>Contoare și estimări</h2>
           <p>
@@ -56,6 +72,28 @@
             Estimările de mai jos nu sunt măsurători directe de la BMS.
           </p>
           <dl id="counters"></dl>
+        </div>
+      </section>
+      <section class="sheet" id="transfer" hidden>
+        <div class="section-head">
+          <p class="eyebrow">COPIE LOCALĂ · CSV</p>
+          <h2>Export și import setări</h2>
+          <p>
+            Exportă meniurile, valorile citite și opțiunile LCD, împreună cu data, modelul, firmware-ul APP și
+            BootApp. Pentru restaurare, modifică doar coloana de valoare. Un câmp gol înseamnă „necitit”, nu
+            zero.
+          </p>
+          <button id="csv-export" disabled>Descarcă setările CSV</button>
+        </div>
+        <div class="section-head">
+          <h3>Previzualizare import</h3>
+          <p>
+            Deschiderea unui fișier nu scrie nimic. Compară diferențele și, în R/W, aplică individual
+            meniurile permise.
+          </p>
+          <label>Fișier CSV <input id="csv-file" type="file" accept=".csv,text/csv" /></label>
+          <p id="csv-state" aria-live="polite"></p>
+          <div id="csv-plan"></div>
         </div>
       </section>
       <footer>

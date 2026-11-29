@@ -6,6 +6,8 @@ allowlist; no caller supplies an address or a free-form register value.
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
+MODEL = "HF2450S80H (Easun ISI Max II 3.6kW/24V)"
+
 
 @dataclass(frozen=True)
 class Setting:
@@ -85,6 +87,7 @@ CURRENT_LIMITS = (
                  "line_chg_limit_a", "write_limit_ac_a"),
 )
 LIMIT_BY_COMMAND = {s.command: s for s in CURRENT_LIMITS}
+PANEL_COMMANDS = set(BY_COMMAND) | set(LIMIT_BY_COMMAND) | {"clear_faults", "sync_clock"}
 
 
 # Additional corroborated menu positions, displayed without a write route.
@@ -161,6 +164,10 @@ def fault_text(code: int) -> str:
 
 
 def active_faults(regs: list[int]) -> dict:
-    codes = [code for code in dict.fromkeys(regs) if code]
-    return {"fault_codes_raw": regs, "fault_active": bool(codes),
-            "active_faults_text": "; ".join(map(fault_text, codes)) or "Nicio eroare activă"}
+    codes = [code for code in dict.fromkeys(regs) if code not in (0, 0x7FFF, 0xFFFF)]
+    complete = len(regs) == 4 and all(code not in (0x7FFF, 0xFFFF) for code in regs)
+    parts = list(map(fault_text, codes))
+    if not complete:
+        parts.append("Listă de erori active incompletă")
+    return {"fault_codes_raw": regs, "fault_active": True if codes else False if complete else None,
+            "active_faults_text": "; ".join(parts) or "Nicio eroare activă"}

@@ -7,6 +7,7 @@
     "active_fault_codes": [516, 4],
     "daily": [61484, 8],
     "totals": [61492, 8],
+    "grid_import_totals": [61510, 4],
     "work_today": [61500, 6],
     "history": [61440, 28],
     "load_history": [61468, 11],

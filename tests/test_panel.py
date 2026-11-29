@@ -41,7 +41,7 @@ class PanelTests(unittest.TestCase):
             for word, label in s.options.items():
                 self.assertEqual(app.command_value(s.command, label, cfg), word)
         self.assertEqual(panel.BY_COMMAND["chg_source"].options[3], "Numai panouri (OSO)")
-        for key in ("battery_charge_total_kwh", "battery_discharge_total_kwh", "battery_soc", "battery_v_ref_v"):
+        for key in ("battery_charge_total_kwh", "battery_discharge_total_kwh", "neighbor_import_total_kwh", "battery_v_ref_v"):
             self.assertIn("estimat", configs[f"ha/sensor/srne_{key}/config"]["name"].lower())
         self.assertNotIn("estimat", configs["ha/sensor/srne_pv_energy_total_kwh/config"]["name"].lower())
         self.assertTrue(all(c["device"]["identifiers"] == ["srne_TEST"] for c in configs.values()))
@@ -215,6 +215,35 @@ class IngressTests(unittest.TestCase):
         response = self.conn.getresponse()
         return response.status, response.read()
 
+    @patch.object(panel_web, "INGRESS_PEER", "127.0.0.1")
+    def test_csv_transfer_uses_same_ingress_and_edit_interlocks(self):
+        headers = {"X-SRNE-Panel": "1", "Content-Type": "application/json"}
+        self.assertEqual(self.request("GET", "/api/settings.csv")[0], 409)  # no serial sample
+        data = PROFILE | {"fw_boot_version": 2.01, "panel": {"06": "Prioritate panouri (CSO)"}}
+        self.bridge.publish(data, PROFILE)
+        status, csv_bytes = self.request("GET", "/api/settings.csv")
+        self.assertEqual(status, 200)
+        text = csv_bytes.decode("utf-8-sig").replace(";CSO;", ";OSO;", 1)
+        self.assertEqual(self.request("POST", "/api/import-preview", {"csv":text})[0], 403)
+        self.assertEqual(self.request("POST", "/api/import-preview", {"csv":"x"*50000}, **headers)[0], 400)
+        status, response = self.request("POST", "/api/import-preview", {"csv":text}, **headers)
+        self.assertEqual(status, 200)
+        plan = json.loads(response)
+        self.assertEqual([r["number"] for r in plan["rows"] if r["ready"]], ["06"])
+        row = {"preview":plan["preview"], "number":"06"}
+        self.assertEqual(self.request("POST", "/api/import-row", row, **headers)[0], 409)
+        self.assertIsNone(self.bridge.wait_command(0))
+        status, response = self.request("POST", "/api/edit", {"write":True}, **headers)
+        self.assertEqual(status, 200)
+        headers["X-SRNE-Edit"] = json.loads(response)["token"]
+        self.assertEqual(self.request("POST", "/api/import-row", row, **headers)[0], 202)
+        req = self.bridge.wait_command(0)
+        self.assertEqual((req.key, req.value, req.expected), ("chg_source",3,0))
+        self.assertEqual(self.request("POST", "/api/import-row", row, **headers)[0], 400)
+        self.assertTrue(self.bridge.permits(req))
+        self.assertEqual(self.request("POST", "/api/edit", {"write":False}, **headers)[0], 200)
+        self.assertFalse(self.bridge.permits(req))
+
     def test_trusted_peer_only_no_header_spoof_or_direct_write(self):
         self.assertEqual(self.request("GET", "/", **{"X-Forwarded-For": panel_web.INGRESS_PEER})[0], 403)
         headers = {"X-SRNE-Panel": "1", "Content-Type": "application/json"}
@@ -229,7 +258,11 @@ class IngressTests(unittest.TestCase):
                 self.assertEqual(self.request("GET", route)[0], 200)
             self.bridge.publish({"panel": {"01": "Prioritate rețea (UTI)"}}, PROFILE)
             status, response = self.request("GET", "/api/panel")
-            snapshot = json.loads(response); self.assertTrue(snapshot["writable"]); self.assertIn("Baterie", snapshot["menu"])
+            snapshot = json.loads(response); self.assertFalse(snapshot["writable"]); self.assertIn("Baterie", snapshot["menu"])
+            self.assertTrue(snapshot["can_unlock"])
+            self.assertEqual(self.request("POST", "/api/command", cmd, **headers)[0], 409)
+            status, reply = self.request("POST", "/api/edit", {"write": True}, **headers)
+            self.assertEqual(status, 200); headers["X-SRNE-Edit"] = json.loads(reply)["token"]
             for bad in [{"command": "power_off", "value": "1"}, dict(cmd, value="bad"), [cmd]]:
                 self.assertEqual(self.request("POST", "/api/command", bad, **headers)[0], 400)
             self.assertEqual(self.request("POST", "/api/command", cmd, **headers)[0], 202)

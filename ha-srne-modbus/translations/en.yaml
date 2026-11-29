@@ -9,7 +9,7 @@ configuration:
     name: Modbus slave ID
   read_only:
     name: Read only
-    description: Block all inverter writes, including MQTT commands and RTC sync. Leave on during diagnosis.
+    description: When enabled, blocks all writes. Disabling permits MQTT commands and temporary R/W in the web panel. CSV export and import preview do not need write access.
   allow_service_commands:
     name: Allow service commands
     description: Additional opt-in for power, energy counter reset and lead-acid equalization. Not required to clear fault history.

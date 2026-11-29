@@ -103,6 +103,7 @@ class BridgeTests(unittest.TestCase):
         self.mb.sync_rtc.assert_not_called()
 
     def test_serial_number_retry_does_not_create_a_model_based_device(self):
+        self.mb.read_registers.return_value = None  # optional BMS config unreadable
         sample = {"battery_soc": 70, "battery_voltage": 28.7, "pv_voltage": 312}
         self.connect()
         self.enterContext(patch.object(srne, "read_fast", side_effect=[sample.copy(), sample.copy(), None]))
