@@ -238,6 +238,7 @@ function updateRow(r) {
 
 function renderDiagnostics(d) {
   const entries = [
+    ["Cod model citit (001B)", d.model_code],
     [
       "Protocol (001C brut)",
       d.protocol_version_raw == null
@@ -296,6 +297,19 @@ function renderWeek() {
       ago === 0 ? today : `${series.value}_${ago === 1 ? "yesterday" : `${ago}d_ago`}_${unit.toLowerCase()}`;
     return [label, snapshot.data[key]];
   });
+  // Seven completed days only. A missing reading is not zero, even if today is available.
+  const history = days
+    .slice(0, -1)
+    .map(([, value]) => value)
+    .filter(Number.isFinite);
+  $("week-total").textContent = `Total 7 zile încheiate (fără azi): ${
+    history.length === 7
+      ? fmt(
+          history.reduce((sum, value) => sum + value, 0),
+          unit,
+        )
+      : `indisponibil · ${history.length}/7 zile citite`
+  }`;
   const max = Math.max(1, ...days.map(([, value]) => value ?? 0));
   $("week-values").replaceChildren(
     ...days.map(([label, value]) => {
@@ -321,6 +335,11 @@ function duration(seconds) {
 
 function render() {
   const d = snapshot.data;
+  $("profile-model").textContent = d.profile_model
+    ? `Easun SMX II · profil SRNE ${d.profile_model} · 24 V`
+    : d.timestamp
+      ? "Invertor SRNE · profil neidentificat"
+      : "În așteptarea identificării invertorului";
   $("access").textContent = !d.timestamp
     ? "Fără date seriale recente"
     : !snapshot.mqtt

@@ -13,7 +13,7 @@
         <div>
           <p class="eyebrow">SRNE &nbsp;/&nbsp; CONSOLĂ LOCALĂ</p>
           <h1>Panou invertor</h1>
-          <p class="subtitle">Easun SMX II &nbsp;·&nbsp; 3,6 kW / 24 V</p>
+          <p id="profile-model" class="subtitle">În așteptarea identificării invertorului</p>
         </div>
         <div class="status">
           <strong id="access">Se conectează…</strong><small id="link">USB-B · Modbus RTU</small>
@@ -100,6 +100,7 @@
             </select>
           </label>
           <ol id="week-values" aria-label="Valori zilnice"></ol>
+          <p id="week-total"></p>
         </div>
         <div class="section-head">
           <h3>Contoare</h3>
@@ -115,7 +116,10 @@
         <div class="section-head">
           <p class="eyebrow">NUMAI CITIRE · FC03</p>
           <h2>Diagnostic protocol</h2>
-          <p>001C este versiunea de protocol, nu anul fabricației sau versiunea APP.</p>
+          <p>
+            001C indică versiunea protocolului. Un răspuns 0 (0x0000) înseamnă ediție neraportată, nu V0.00.
+            APP și data compilării nu identifică ediția.
+          </p>
           <dl id="protocol-info"></dl>
           <h3>Citiri extinse</h3>
           <p id="extended-status"></p>

@@ -7,6 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ha-srne-modbus" / "app"))
 import inverter_mqtt as app
 from battery_source import read_bms_state
@@ -30,6 +32,7 @@ class RegisterAuditTests(unittest.TestCase):
             (None, None, None),
             ([], None, None),
             ([196, 0], None, None),
+            ([0], 0, None),  # actual HF / APP 6.64: a reply, but no edition
             ([0xFFFF], 0xFFFF, None),
             ([107], 107, "1.07"),
             ([170], 170, "1.70"),
@@ -46,6 +49,32 @@ class RegisterAuditTests(unittest.TestCase):
                 path.write_text(json.dumps({"serial_port": "sim", option: value}))
                 with self.assertRaisesRegex(ValueError, option):
                     app.load_config(path)
+
+    def test_legacy_form_can_save_write_lock_without_new_options(self):
+        root = Path(__file__).resolve().parents[1]
+        manifest = yaml.safe_load((root / "ha-srne-modbus/config.yaml").read_text())
+        defaults = {
+            "rtc_year_mode": "unconfirmed",
+            "fault_history_clear_map": "disabled",
+            "read_extended_diagnostics": False,
+        }
+        for key, value in defaults.items():
+            # Supervisor checks the schema suffix on save, before load_config can supply defaults.
+            self.assertTrue(manifest["schema"][key].endswith("?"), key)
+            self.assertEqual(manifest["options"][key], value)
+        saved = {k: v for k, v in manifest["options"].items() if k not in defaults}
+        saved.update(
+            serial_port="sim", write_lock=True, mqtt_topic_prefix="existing", mqtt_write_allowlist=[]
+        )
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "options.json"
+            for explicit in (
+                {},
+                {"rtc_year_mode": "base_2002"},
+                {"fault_history_clear_map": "v1_7", "read_extended_diagnostics": True},
+            ):
+                path.write_text(json.dumps(saved | explicit))
+                self.assertEqual(app.load_config(path), saved | defaults | explicit)
 
     def test_ac_words_fallback_signed_temperatures_and_missing_blocks(self):
         for short in (AC, None, [0xFFFF] * 16):
@@ -268,6 +297,7 @@ class EraseAndIndexTests(unittest.TestCase):
     def test_map_and_coverage_are_not_erase_permission(self):
         for raw, capacity, slots in [
             (None, None, 16),
+            (0, None, 16),
             (0x7FFF, None, 16),
             (107, None, 16),
             (170, 16, 16),
@@ -290,6 +320,8 @@ class EraseAndIndexTests(unittest.TestCase):
             self.assertEqual(mb.read_registers.call_count, slots)
             mb.write_register.assert_not_called()
             mb.write_registers.assert_not_called()
+        for choice in ("v1_7", "v1_96", "v2_04"):
+            self.assertIsNotNone(clear_blocked(0, choice))
         self.assertIsNotNone(clear_blocked(107, "v1_7"))
         self.assertIsNotNone(clear_blocked(195, "v1_96"))
         self.assertIsNotNone(clear_blocked(204, "v1_96"))

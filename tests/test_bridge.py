@@ -122,8 +122,10 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(state_calls[0].kwargs["retain"])
         unidentified, identified = (json.loads(c.args[1]) for c in state_calls)
         self.assertFalse(unidentified["profile_eligible"])
+        self.assertIsNone(unidentified["profile_model"])
         self.assertNotIn("bms_reads", unidentified)  # no BMS probe before exact profile identification
         self.assertTrue(identified["profile_eligible"])
+        self.assertEqual(identified["profile_model"], "HF2430S80-H")
         self.assertEqual(identified["bms_reads"]["32"]["problem"], "Fără răspuns FC03 valid")
         bms_calls = [c for c in self.mb.read_registers.call_args_list if c.args[0] in (0xE214, 0xE215, 0xE21B)]
         self.assertEqual(bms_calls, [call(0xE215, 1), call(0xE214, 2), call(0xE21B, 1)])
@@ -138,6 +140,18 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(sensor["availability_topic"], "srne/availability")
         button = self.discovery_configs()["homeassistant/button/srne_power_off/config"]
         self.assertEqual(button["availability_template"], "offline")
+
+    def test_model_correction_preserves_serial_identity_without_labelling_another_profile(self):
+        for info, expected in [(PROFILE, "HF2430S80-H"), (PROFILE | {"fw_app_version": 6.63}, None),
+                               (PROFILE | {"model_code": 22}, None), ({"serial_number": "SN-TEST"}, None)]:
+            with self.subTest(info=info):
+                self.client.reset_mock()
+                srne.publish_discovery(self.client, self.cfg, info)
+                configs = self.discovery_configs()
+                self.assertTrue(configs)
+                for cfg in configs.values():
+                    self.assertEqual(cfg["device"]["identifiers"], ["srne_SN-TEST"])
+                    self.assertEqual(cfg["device"].get("model"), expected)
 
     def test_late_mqtt_and_reconnect(self):
         publish = lambda: self.bridge.publish({"battery_soc": 42}, {"serial_number": "SN-TEST"})

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SRNE USB-B RTU → MQTT / Home Assistant. Profile: HF2450S80H, APP 6.64.
+"""SRNE USB-B RTU → MQTT / Home Assistant. Profile: HF2430S80-H, APP 6.64.
 
 See smx_ii_24v.json for supported read blocks and PANEL.md for LCD settings,
 fault-code sources, write restrictions and derived measurements.
@@ -14,7 +14,6 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
-from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Lock, Timer
 
@@ -34,7 +33,7 @@ from energy import BatteryEnergy
 from fault_history import FaultHistory
 from grid_meter import GridImportMeter, counter32
 from lcd_parameters import LCD_BY_COMMAND, LCD_BY_NUMBER, LCDParameter, PACK_TYPES, REMOTE_NUMERIC_MENUS
-from panel import (BY_COMMAND, CURRENT_LIMITS, LIMIT_BY_COMMAND, MODEL, ON_OFF, PANEL_COMMANDS, SETTINGS,
+from panel import (BLOCKS, BY_COMMAND, CURRENT_LIMITS, LIMIT_BY_COMMAND, MODEL, ON_OFF, PANEL_COMMANDS, SETTINGS,
                    SETTINGS_BY_COMMAND, active_faults, catalog, complete_faults, supported_profile)
 from panel_session import EDIT_SECONDS, PanelSession
 from panel_web import start_ingress
@@ -110,9 +109,6 @@ def load_config(options_path="/data/options.json") -> dict:
             raise ValueError(f"{key}: plafon invalid (0–80 A)")
     return cfg
 
-
-with Path(__file__).with_name("smx_ii_24v.json").open() as f:
-    BLOCKS = json.load(f)["fc03_blocks"]  # start, count (FC03)
 
 # --- CRC16 --------------------------------------------------------------------
 
@@ -313,7 +309,7 @@ class ModbusRTU:
 CHARGE_STATE = {0:"Off", 1:"Quick charge", 2:"Const voltage",
                 4:"Float", 6:"Li activate", 8:"Full"}
 
-MACHINE_STATE_V196 = {  # la 0x0210, confirmat pe HF2450S80H
+MACHINE_STATE_V196 = {  # la 0x0210, confirmat pe HF2430S80-H
     0:"Power-on delay", 1:"Standby", 2:"Initialization", 3:"Soft start", 4:"AC power",
     5:"Inverter operation", 6:"Inv->AC", 7:"AC->Inv",
     8:"Bat activate", 9:"Manual shutdown", 10:"Fault",
@@ -379,7 +375,7 @@ def parse_p02_ac_v196(regs: list) -> dict:
 
 
 def parse_p02_old_temps(regs: list, year_base=None) -> dict:
-    """P02 0x0204 x 31. SINGURUL mod de citire temperaturi pe HF2450S80H."""
+    """P02 0x0204 x 31. SINGURUL mod de citire temperaturi pe HF2430S80-H."""
     def temperature(address):
         idx = address - 0x0204
         if idx >= len(regs) or regs[idx] == 0x7FFF or all(map(_is_unset, regs[28:31])):
@@ -732,8 +728,9 @@ def _make_device(pi: dict) -> dict:
     # (model-based) device just because one FC03 read timed out at boot.
     sn = pi["serial_number"]
     device = {"identifiers": [f"srne_{sn}"], "name": "SRNE Invertor",
-              "model": MODEL,
               "manufacturer": "SRNE Solar", "serial_number": sn}
+    if supported_profile(pi):
+        device["model"] = MODEL
     if "fw_app_version" in pi:
         device["sw_version"] = f"APP V{pi['fw_app_version']}"
     return device
@@ -1303,6 +1300,7 @@ class MqttBridge:
         if previous and (self.sample_device != identity or not self.fresh_sample()):
             self.disarm()
         data["profile_eligible"] = supported_profile(product_info)
+        data["profile_model"] = MODEL if data["profile_eligible"] else None
         data["mqtt_controls_allowed"] = data["profile_eligible"] and not self.cfg["read_only"] and not self.cfg["write_lock"]
         with self.panel.lock:
             active = self.panel.active_lease() is not None
@@ -1504,7 +1502,7 @@ def main():
     cfg = load_config()
     logging.basicConfig(level=cfg["log_level"], stream=sys.stdout,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    logging.info("SRNE Invertor Modbus v3.7.0 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
+    logging.info("SRNE Invertor Modbus v3.7.1 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
                  cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], cfg["read_only"], cfg["write_lock"], cfg["mqtt_topic_prefix"])
     mb = ModbusRTU(cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], read_only=cfg["write_lock"], write_guard=deny_write)
     bridge = MqttBridge(cfg)
