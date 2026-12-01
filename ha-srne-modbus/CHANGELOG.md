@@ -1,5 +1,12 @@
 # Changelog — SRNE Invertor Modbus HA Addon
 
+## [3.7.1] — 2026-11-29
+
+- **Model corectat:** `HF2450S80H` → `HF2430S80-H` în Home Assistant, în panou și în exporturile CSV. Identificatorul MQTT bazat pe serie și entitățile nu se schimbă. CSV-urile anterioare cu eticheta greșită sunt în continuare acceptate dacă se potrivesc codul model, APP și BootApp. [Comparația cu proiectul HF de referință](AUDIT-REGISTRE-HF.md#comparație-cu-srne-hybrid-inverter-monitor).
+- **Energie:** total pentru seria selectată pe șapte zile încheiate, în Ah sau kWh; ziua în curs nu intră în sumă. Dacă lipsește o zi, panoul indică acoperirea, nu un total parțial. Fără citiri suplimentare sau modificarea indexurilor HA.
+- **Configurare după actualizare:** HA poate salva o modificare precum `write_lock` și atunci când formularul omite `rtc_year_mode`, `fault_history_clear_map` sau `read_extended_diagnostics`. Când lipsesc, add-on-ul folosește `unconfirmed`, `disabled`, respectiv `false`; valorile trimise explicit se validează ca înainte.
+- **Diagnostic protocol:** explicație pentru răspunsul `001C = 0 · 0x0000` observat pe HF / APP 6.64. Ediția rămâne necunoscută. Nu s-au schimbat comenzile sau registrele citite.
+
 ## [3.7.0] — 2026-11-29
 
 - [Audit complet al hărții ASF/ASP și al modificărilor din V2.04](AUDIT-REGISTRE-HF.md) față de capturile HF. În HA apar versiunea `001C`, tensiunea magistralei `0212`, curentul rețelei `0214` și curentul inductiv `0217` distinct de `0219`. Fără alt master sau comandă nouă de configurare a bateriei.
@@ -104,7 +111,7 @@
 
 #### Fixed
 - Temperaturi accesibile DOAR via blocul 0x0204 x 31 (0x0220+ standalone → exception_0x02)
-- Eliminat E01F-E04D (timed chg/dischg) → exception_0x02 pe HF2450S80H
+- Eliminat E01F-E04D (timed chg/dischg) → exception_0x02 pe HF2430S80-H
 - Eliminat E21C-E221 → exception_0x02
 - Eliminat E400-E437 (grid connection) → exception_0x02 (off-grid model)
 - Filtrate valori 0x7FFF (registri neinitializati: E215, E216, E218)
@@ -134,7 +141,7 @@
 - Output priority si chg source (E200/E20F)
 
 #### Fixed
-- E-registers in blocuri <= 10 regs (>22 → timeout pe HF2450S80H)
+- E-registers in blocuri <= 10 regs (>22 → timeout pe HF2430S80-H)
 - ChargeState la 0x010B (per v1.96)
 - E004 = BatType (per v1.96), nu MachineState
 
@@ -146,6 +153,6 @@
 
 - v1.3.1: fix output_priority, model info
 - v1.3.0: RTC smart sync zilnic la 00:05
-- v1.2.0: eliminat temp_controller/temp_battery (0 pe HF2450S80H)
+- v1.2.0: eliminat temp_controller/temp_battery (0 pe HF2430S80-H)
 - v1.1.0: recv_slave_frame cu filtrare adresa bus, Ibat signed, log fisier
 - v1.0.0: versiune initiala

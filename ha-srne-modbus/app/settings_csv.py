@@ -172,6 +172,9 @@ def preview_csv(text, data, cfg):
                 raise ValueError(f"Linia {reader.line_num}: metadată nepermisă sau duplicată.")
             if name in ("Firmware APP", "Firmware BootApp"):
                 value = value.replace(",", ".")  # decimal comma from spreadsheet software
+            elif name == "Tip invertor" and value == "HF2450S80H (Easun ISI Max II 3.6kW/24V)":
+                # Exact label exported through 3.7.0. Code, APP and Boot must still match below.
+                value = MODEL
             meta[name] = value
         else:
             if not re.fullmatch(r"[0-9]{1,2}", nr) or nr.zfill(2) not in NUMBERS or nr.zfill(2) in requested:

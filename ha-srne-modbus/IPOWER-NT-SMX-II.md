@@ -36,20 +36,24 @@ PC-ul afișează aceeași valoare **15,5** pentru trei cuvinte **diferite**. La 
 
 În `Dropdown-Statistics`, pentru fiecare grafic se citesc **șapte cuvinte de istoric** (primul = ieri, ultimul = acum șapte zile) și **un cuvânt separat pentru azi**. Așa apar opt bare. Blocurile conțin valori relative, **nu date calendaristice**; etichetele 22–29.11.2026 sunt cele afișate de PC.
 
-| Grafic | Început istoric × 7 | Ieri | Registrul pentru azi | Azi, la citire |
-|---|---|---:|---|---:|
-| Producție PV | `F000` | 0,9 kWh | `F02F` | 2,2 kWh |
-| Încărcare baterie | `F007` | 41 Ah | `F02D` | 62 Ah |
-| Descărcare baterie | `F00E` | 42 Ah | `F02E` | 32, apoi 33 Ah |
-| Încărcare baterie din rețea | `F015` | 2 Ah | `F03C` | 0 Ah |
-| Consum sarcină | `F01C` | 1,3 kWh | `F030` | 1,9 kWh |
-| Consum sarcină din rețea | `F023` | 0 kWh | `F03D` | 0,1 kWh |
+| Grafic | Început istoric × 7 | Ieri | Suma celor 7 zile încheiate din captură | Registrul pentru azi | Azi, la citire |
+|---|---|---:|---:|---|---:|
+| Producție PV | `F000` | 0,9 kWh | 3,2 kWh | `F02F` | 2,2 kWh |
+| Încărcare baterie | `F007` | 41 Ah | 173 Ah | `F02D` | 62 Ah |
+| Descărcare baterie | `F00E` | 42 Ah | 168 Ah | `F02E` | 32, apoi 33 Ah |
+| Încărcare baterie din rețea | `F015` | 2 Ah | 2 Ah | `F03C` | 0 Ah |
+| Consum sarcină | `F01C` | 1,3 kWh | 3,9 kWh | `F030` | 1,9 kWh |
+| Consum sarcină din rețea | `F023` | 0 kWh | 0 kWh | `F03D` | 0,1 kWh |
+
+În add-on-ul **3.7.0 → Energie → Statisticile invertorului → Serie** apar valorile pe zile, fără să aștepți șapte zile de funcționare în HA. Coloana „Suma” de mai sus este calculată din cele șapte cuvinte ale fiecărei serii din captură, fără „Azi”; nu este un registru sau un senzor săptămânal separat. Din 3.7.1, panoul afișează și această sumă când toate cele șapte zile ale seriei sunt lizibile.
 
 **Totalurile** sunt alți contori: `F034 × 2` = **26 302 Ah** încărcați, `F036 × 2` = **5 950 → 5 951 Ah** descărcați, `F038 × 2` = **423,5 kWh** PV, `F03A × 2` = **382,7 kWh** sarcină (cuvântul inferior primul; 0,1 kWh pentru ultimele două). `F04A × 1` răspunde **12 870**, `F04B × 1` răspunde **43**; [tabelul de registre](https://github.com/phinix-org/SRNE-inverters-by-modbus-rs485/blob/5c39f8c292a9b7a866ff7f66705347af34fdc9df/docs/MODBUS%20Protocol%20for%20Energy%20Storage%20Inverter%20-%20Register%20Address%20Table.txt#L521-L522) le dă în **ore** (invertor, respectiv rețea). În captura de ecran se vede „1287…” cu ultima cifră tăiată lângă `h`; nu justifică o împărțire la zece. **`F046–F049` nu au fost citite** în cele cinci capturi: graficul sarcinii din rețea nu validează contorul cumulativ de import AC al add-on-ului.
 
 ## Ora invertorului și istoricul erorilor
 
 - **39, RTC:** `020C × 3` (325 → 327) răspunde `180B / 1D13 / 2F0D` în hex: an **24**, luna 11, ziua 29, ora **19:47:13**. iPower afișează/exportă **29.11.2024 19:47**; ceasul PC la răspuns este **29.11.2026 19:47:21**. La a doua citire (947 → 949), aceiași an/lună/zi și **19:52:27**. Acestea confirmă **ce a afișat iPower**, nu anul calendaristic al invertorului. `YY=24` ar da **2026** cu baza 2002 (versiunile 3.6.0/3.6.1) sau **2024** cu baza 2000 (iPower și versiunea de ramură 3.6.2). În 3.6.3, [decodarea](app/rtc.py) nu alege implicit niciuna: compară YY brut cu anul curent de pe LCD 39, fără sincronizare. Nici ceasul PC nu este o referință pentru data unei erori trecute.
+- **Verificare ulterioară pe aparat:** utilizatorul a văzut **2024 și pe LCD-ul fizic**. Împreună cu `YY=24` citit, aceasta indică `rtc_year_mode: base_2000` pe acest exemplar. Ceasul invertorului indica alt an decât HA; nu știm de ce și nu rezultă că toate aparatele cu APP 6.64 au aceeași bază. Alegerea bazei nu potrivește ora.
+- **După sincronizarea manuală din HA:** în meniul 39, panoul a afișat `020C–020E: 1A0B / 1D16 / 2222`, adică **29.11.2026 22:34:34** cu baza 2000. Octetul de an citit din invertor s-a schimbat din `0x18` (24) în `0x1A` (26); nu este doar o schimbare de afișare în HA. Aceasta este o citire din panou, nu o captură USB a scrierii. Sincronizarea nu schimbă datele erorilor deja memorate.
 - **History:** în `ReadFaults`, cadrele **121–215** citesc `F800, F810, …, F8F0`, **16 poziții × 16 cuvinte**. Lista conține **9 × 01** (BatVoltLow), **5 × 04** (BatLowEod), **2 × 31** (BatCapacityLow2). De exemplu, prima înregistrare este 01, **07.11.2024 18:25:56** în convenția iPower, exact ca pe ecran; pe fir este **YY=24**, nu dovada unei erori în 2024. Cele două treceri din `Record of reads-faults` au aceleași 16 înregistrări, inclusiv conținutul pozițiilor. Aplicația **nu a citit banca `F900`** în aceste capturi; asta nu demonstrează că banca este goală sau nesuportată.
 - **Alarme curente:** toate cele **149** citiri care acoperă `0204–0207` au dat **patru zerouri**. Nu contrazic istoricul P10 și nu confirmă starea buclei BMS. Nu s-a capturat nicio comandă de ștergere; citirea din History nu poate explica de ce o comandă de ștergere anterioară a primit ACK fără efect.
 

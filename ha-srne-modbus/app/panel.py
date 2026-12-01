@@ -3,12 +3,18 @@
 Menu numbers are LCD identifiers, NOT Modbus addresses. This is a closed
 allowlist; no caller supplies an address or a free-form register value.
 """
+import json
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
 from lcd_parameters import LCD_BY_COMMAND, LCD_FIELD_LEGENDS, LCD_PARAMETERS, ON_OFF
 
-MODEL = "HF2450S80H (Easun ISI Max II 3.6kW/24V)"
+# The profile label is metadata, not a string read from P00 or a write permission.
+with Path(__file__).with_name("smx_ii_24v.json").open(encoding="utf-8") as f:
+    _profile = json.load(f)
+MODEL = _profile["model"]
+BLOCKS = _profile["fc03_blocks"]  # start, count (FC03)
 
 
 def lcd_name(number, title):

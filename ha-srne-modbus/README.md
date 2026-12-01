@@ -1,6 +1,6 @@
 # SRNE Invertor Modbus — registre și entități
 
-Pentru Easun SMX/ISI Max II 3,6 kW / 24 V (HF2450S80H, APP V6.64).
+Pentru Easun SMX/ISI Max II de 24 V, profil SRNE **HF2430S80-H**, APP 6.64. Puterea nominală raportată pe exemplarul local este 3,60 kW (`E118`), nu o constantă preluată din catalog.
 **[Instalare, actualizare și diagnostic](DOCS.md)** · **[Panoul LCD: meniuri, erori și estimări](PANEL.md)**.
 
 [Audit complet: fiecare grup din sinteza ASF/ASP, V2.04 și dovezile HF](AUDIT-REGISTRE-HF.md).
@@ -9,7 +9,7 @@ Wyse → USB A-B → invertor: SRNE Modbus RTU 9600 8N1, slave 1, un singur mast
 
 Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[adresă zecimală, număr de registre]`, maximum 32. Adresele din tabel sunt hexazecimale. Exemplu: 256 = `0x0100` (SOC), 257 = `0x0101` (Vbat), 263 = `0x0107` (Vpv). Acestea se **citesc**, nu se scriu. Scrierile FC06/FC16 sunt dezactivate implicit.
 
-## Registre de bază pe HF2450S80H (scan 2026-05-03)
+## Registre de bază pe HF2430S80-H (scan 2026-05-03)
 
 ### P01 — Date DC (fast poll, 0x0100 x 15)
 
@@ -23,7 +23,7 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 | 0x0109 | Putere PV1 | W | |
 | 0x010B | **ChargeState** | enum | 0=Off,1=Quick,2=ConstV,4=Float,6=Li,8=Full |
 | 0x010E | Total chg power | W | |
-| 0x010F+ | PV2 | N/A | **exception_0x02 pe HF2450S80H** |
+| 0x010F+ | PV2 | N/A | **exception_0x02 pe HF2430S80-H** |
 
 ### P02 — Date AC (fast poll)
 

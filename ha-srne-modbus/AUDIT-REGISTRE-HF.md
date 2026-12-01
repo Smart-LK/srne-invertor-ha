@@ -1,4 +1,4 @@
-# Audit: `srne_modbus_registers.md` pe Easun SMX-II / SRNE HF2450S80H
+# Audit: `srne_modbus_registers.md` pe Easun SMX-II / SRNE HF2430S80-H
 
 **Profil auditat:** monofazat, 3,6 kW, 24 V, cod model 21, APP 6.64. **Verdict:** telemetria de bază, meniurile LCD și cele șase serii săptămânale se potrivesc în mare parte. Nu se potrivesc o serie de unități, comenzile de ștergere și interpretarea registrelor rezervate. **Nu rezultă că invertorul are protocolul V2.04.** Anul aproximativ 2023–2024 ajută la compararea edițiilor, nu la alegerea unei comenzi.
 
@@ -7,6 +7,7 @@
 - [Sinteza auditată](https://github.com/daniel-sullivan/srne-solar-controller/blob/0ffa4575b46a5ed0adf08a057d855019d9fe08fc/docs/srne_modbus_registers.md) și [PDF-ul SRNE V2.04 furnizat](https://github.com/daniel-sullivan/srne-solar-controller/blob/0ffa4575b46a5ed0adf08a057d855019d9fe08fc/docs/SRNE%20MODBUS%20Monitoring%20Protocol%20Register%20Address%20-V2.04.pdf) sunt aceleași fișiere ca la revizia indicată. SHA-256: MD `17a28376bf286bcef2b806f0cf7ea9dde6aaa72e95d17a0dbef3be664e7a257b`; PDF `f5e06f46c70a7d8bedee11e96d61fbd3eafd1f0a485ab6caa2265b77b7a7d233`.
 - Tabelele primare: [V1.7 din 4 iulie 2022](https://github.com/shakthisachintha/SRNE-Hybrid-Inverter-Monitor/blob/edbba96ac91782b1559489a24b7b1d00ab33380f/Resources/SRNE%20hybrid%20solar%20inverter%20MODBUS%20protocol%20V1%207.pdf), [V1.96](https://github.com/shakthisachintha/SRNE-Hybrid-Inverter-Monitor/blob/edbba96ac91782b1559489a24b7b1d00ab33380f/Resources/SRNE.Solar.Charge.Inverter.MODBUS.Protocol1.96.pdf), V2.04 de mai sus, [V2.08](https://github.com/phinix-org/SRNE-inverters-by-modbus-rs485/blob/5c39f8c292a9b7a866ff7f66705347af34fdc9df/docs/EN-SRNE%20inverter%20MODBUS%20register%20address-V2.08.pdf). Adrese hexazecimale, pagini numărate de la prima pagină a PDF-ului. Textul **gri** este declarat neaplicabil invertorului; într-o transcriere CSV/Markdown se pierde culoarea.
 - [Dovada locală iPower NT](IPOWER-NT-SMX-II.md): cinci capturi USB, **2 370 cereri FC03, 2 368 perechi cu CRC valid, nicio scriere**. Exportul are 46 de rânduri. Câmpurile afișate/exportate nu sunt întotdeauna cuvintele primite. Nu există citiri care să acopere `001C`, `F046–49` sau a doua bancă `F900`. O listă de registre dintr-un YAML nu este o captură.
+- **Citire pe invertor, separată de capturile iPower:** în fila **Diagnostic protocol** a add-on-ului 3.7.0, pe acest HF cu APP **6.64**, `FC03 001C × 1` a dat **0 zecimal (`0x0000`)**. Registrul a răspuns; ediția protocolului rămâne **neraportată**, nu „V0.00”. `Jun 2 2022 11:16:45` este data compilării, nu a fabricației. În același ecran: `0212` **413,9 V**, `0214` **0 A**, `0217` **1,5 A**, `0219` **1 A**. Sunt valori la momentul citirii, nu limite nominale. Nu alegem o hartă de ștergere sau o capacitate totală a istoricului din aceste date.
 - Probele „undocumented” din MD sunt pe **ASP48100U200-H, SW 8.18, protocol 1.07, instalat în septembrie 2025**, nu pe acest HF. Același număr de protocol poate desemna altă linie de produse. Nu folosim Solarman V5, un alt master sau un driver de controller solar.
 
 | Data din jurnalul SRNE (V2.04 pp. 1–2, completat cu V2.08 pp. 1–2) | Ce schimbă pentru audit |
@@ -19,6 +20,22 @@
 | 14.03, 01.04 și 08.05.2024, V1.98 / V1.99 / V2.00 | SOH/capacitate și clear arc; apoi `E021` și `0112–011B` BMS; apoi contoare kWh baterie. Nu înlocuiesc automat datele P01 sau indexurile HA existente. |
 | 05.12.2024, V2.04 | Sarcină secundară, zi/săptămână, generator, agregare paralelă, contor extern. V2.08 detaliază și pașii V2.02/V2.03 din septembrie/octombrie. Data intrării V2.04 nu e data fabricației; fișierul PDF a fost generat în februarie 2025. |
 | ian.–mai 2025, V2.05–2.08 | Revizii ulterioare perioadei estimate; V2.08 este din **26.05.2025**. Folosite pentru comparație, nu ca dovadă că „toate registrele există” pe 6.64. |
+
+## Comparație cu SRNE-Hybrid-Inverter-Monitor
+
+[Modelele din README (revizia `edbba96`)](https://github.com/shakthisachintha/SRNE-Hybrid-Inverter-Monitor/blob/edbba96ac91782b1559489a24b7b1d00ab33380f/README.md#L40-L44) sunt **HF2430S80-H** și **HF2430U80-H**, la 24 V, 3 000 W și încărcător solar de 80 A. Pentru Easun-ul de 230 V din instalație folosim denumirea de referință **HF2430S80-H** indicată de proprietar, nu varianta U. Add-on-ul citește *codul numeric* `001B = 21`, nu un șir cu numele comercial. Separat, [iPower și citirile USB](IPOWER-NT-SMX-II.md) dau `E118 = 36` → **3,60 kW** pe acest exemplar, `E11F = 500` → 500 V PV și `E120 = 800` → 80 A nominal. Nu înlocuim aceste valori cu specificațiile din README și nu schimbăm plafoanele de scriere. `001C = 0` nu identifică o ediție. Chiar [PDF-ul V1.96 a fost furnizat pentru un alt model](https://github.com/shakthisachintha/SRNE-Hybrid-Inverter-Monitor/pull/5).
+
+Am comparat [registrul de comenzi Python](https://github.com/shakthisachintha/SRNE-Hybrid-Inverter-Monitor/blob/edbba96ac91782b1559489a24b7b1d00ab33380f/python/src/srnecommands.py#L19-L55), [tabelul TypeScript](https://github.com/shakthisachintha/SRNE-Hybrid-Inverter-Monitor/blob/edbba96ac91782b1559489a24b7b1d00ab33380f/inverter-bridge/src/Inverters/SRNE/types.ts#L75-L295) și [citirea alarmelor](https://github.com/shakthisachintha/SRNE-Hybrid-Inverter-Monitor/blob/edbba96ac91782b1559489a24b7b1d00ab33380f/inverter-bridge/src/Inverters/SRNE/SrneInverter.ts#L162-L170):
+
+| În proiectul de referință | Decizie în add-on |
+|---|---|
+| Baterie `0100–02`, `010E`; PV `0107–0A` | Citim SOC, V, A semnat, puterea de încărcare AC+PV și măsurătorile stringului. La `0102` păstrăm semnul brut ×0,1 A, nu inversarea din referință; sensul diferă între ediții. `0109` este în W întregi. Nu declarăm `010A` putere PV totală pe o ediție necunoscută. |
+| Profil `E004`, tensiuni `E008/009/00D`, timp `E012` | Meniurile 08, 09, 11, 12, 10. Pe 24 V confirmat, pragurile sunt **0,2 V/cuvânt**; timpul de boost este în minute. Tabela generică de chimii 0–5 nu înlocuiește `9 = LF09` observat local. |
+| Rețea `0213/14/15/1E`; ieșire `0216/18/19/1B`; erori `0204–07` | Aceleași tensiuni, frecvențe, curenți, W și coduri active. `0214` este curent la intrarea AC; `021E` este încărcare din rețea **pe partea bateriei**. `0217` este curent inductiv, sarcina este la `0219`. Niciunul nu înlocuiește contorul de import kWh. |
+| Temperaturi `0221–23`; `0224` apare și în [vechiul script Python](https://github.com/shakthisachintha/SRNE-Hybrid-Inverter-Monitor/blob/edbba96ac91782b1559489a24b7b1d00ab33380f/python/src/inverter-monitor.py#L90-L104) | Aici există o diferență de o adresă: tabelele SRNE (inclusiv V1.96 p. 10) indică **`0220/21/22` = DC-DC / DC-AC / transformator**; cadrul local `0204 × 31` se termină la `0222`. Nu mutăm temperaturile pe `0221–23`. `0223` ambiental și `0224` curent PV spre baterie nu sunt confirmate local; nu publicăm zerouri în locul lor. |
+| Cele patru scrieri FC06: `E204`, `E20F`, `E20A`, `E205` | Există deja: **01** prioritate ieșire, **06** surse încărcare, **07** limită totală, **28** limită AC. Păstrăm fereastra R/W, plafoanele locale și recitirea valorii; ACK-ul MQTT din [puntea TS](https://github.com/shakthisachintha/SRNE-Hybrid-Inverter-Monitor/blob/edbba96ac91782b1559489a24b7b1d00ab33380f/inverter-bridge/index.ts#L43-L60) nu validează o scriere fizică (apelurile sunt comentate). Nu se instalează un al doilea master și nu se rulează scripturile de scriere pe invertor. |
+
+Corecția de denumire din 3.7.1 este de **afișare**, nu de adresare Modbus: aceeași serie identifică dispozitivul în HA, iar exporturile CSV vechi sunt recunoscute numai cu același cod model, APP și BootApp.
 
 ## Matrice de acoperire
 
@@ -110,8 +127,13 @@
 
 **Unde se verifică în cod:** [RTU, parsere și MQTT](app/inverter_mqtt.py), [ediții și limitele ștergerii](app/protocol_revision.py), [diagnostic opțional](app/register_diagnostics.py), [istoric și verificarea efectului](app/fault_history.py), [contor AC-in](app/grid_meter.py), [meniuri/BMS](app/battery_source.py). [Teste ale diferențelor de ediție](../tests/test_register_audit.py), [mostre iPower](../tests/test_ipower_capture.py), [cadre de ștergere și interblocări](../tests/test_fault_readback.py). Testele cu registre simulate verifică ce face add-on-ul **dacă** primește acele cuvinte; nu constituie o nouă probă pe aparat.
 
-## Rezultatul verificării versiunii de ramură
+## Verificări locale ale versiunii 3.7.0, înainte de proba în instalație
 
-- **107 teste trecute**, inclusiv brokerul real Mosquitto 2 pentru traseul MQTT. Pentru reproducere cu dependențele add-on-ului și `mosquitto` în `PATH`: `python -m unittest discover -s tests -v`. Nu necesită invertor sau credențiale HA.
+- **107 teste trecute**, inclusiv brokerul real Mosquitto 2 pentru traseul MQTT. Pentru reproducere: [instrucțiuni de test](../README.md#teste-locale-fără-hardware) și `mosquitto` în `PATH`. Nu necesită invertor sau credențiale HA.
 - Compararea discovery cu **3.6.3** în cele trei configurații (R, blocare strictă, MQTT cu R/W) păstrează toate cele **100** de topicuri, `unique_id`, ID-uri implicite și identificatoare de dispozitiv. Se adaugă numai patru senzori de diagnostic: `protocol_version`, `bus_voltage`, `grid_current`, `inverter_inductive_current`.
 - Proba de panou în Chromium a folosit cinci imagini de registre **simulate**: `001C` necitit, 107, 170, 196 și 204. Sondajele au transmis **773 cadre FC03 și zero scrieri**; s-au verificat și afișajul îngust, intervalele opționale, acoperirea istoricului, 32/33 și energia. Testele separate de scriere rulează numai contra unui dispozitiv simulat. Niciuna dintre aceste probe nu stabilește valoarea reală a lui `001C` pe invertorul utilizatorului.
+
+## Verificări la finalizarea 3.7.1
+
+- **110 teste automate trecute**, inclusiv MQTT cu Mosquitto 2.0.22, import de CSV cu eticheta veche, refuz la alt cod/APP/Boot și afișarea modelului numai pe profilul recunoscut. În patru configurații testate, toate cele **104 mesaje MQTT Discovery** ale profilului sunt identice cu 3.7.0, cu excepția câmpului `device.model`.
+- Test offline al panoului în Chromium, la 375 și 1 100 px: seriile din captura `Dropdown-Statistics` însumează **3,2 kWh PV / 173 Ah încărcare / 168 Ah descărcare / 2 Ah încărcare din rețea / 3,9 kWh sarcină / 0 kWh sarcină din rețea**. Cu o zi lipsă apare `6/7`, fără total; cu „Azi” lipsă și săptămâna completă, suma rămâne disponibilă. Probele cu profil recunoscut și nerecunoscut s-au rulat pe transport simulat, fără scrieri pe aparat.

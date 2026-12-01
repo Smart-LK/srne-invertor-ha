@@ -217,13 +217,29 @@ class CsvTests(unittest.TestCase):
         self.assertEqual(len(rows), 6 + len(backup.NUMBERS))
         meta = {name: v for nr, name, v, *_ in rows if nr == "#meta"}
         self.assertEqual(meta["Firmware BootApp"], "2.01")
-        self.assertIn("HF2450S80H", meta["Tip invertor"])
+        self.assertEqual(meta["Tip invertor"], "HF2430S80-H")
         row = next(r for r in rows if r[0] == "06")
         self.assertEqual(row[2], "CSO")
         self.assertIn("OSO", row[4])
         report, changes = backup.preview_csv(file.decode("utf-8"), SAMPLE, CFG)
         self.assertEqual(len(report["rows"]), len(backup.NUMBERS))
         self.assertFalse(changes)
+
+    def test_old_csv_model_spelling_is_only_a_label_alias(self):
+        label = "HF2450S80H (Easun ISI Max II 3.6kW/24V)"  # exact pre-3.7.1 export
+        legacy = {"Tip invertor": label}
+        text = file_with({"01": "SBU"}, metadata=legacy)
+        _, changes = backup.preview_csv(text, SAMPLE, CFG)
+        self.assertEqual(changes, backup.preview_csv(file_with({"01": "SBU"}), SAMPLE, CFG)[1])
+        self.assertEqual(set(changes), {"01"})
+        for mismatch in (
+            {"Cod model": "22"}, {"Firmware APP": "6.63"}, {"Firmware BootApp": "2.02"},
+            {"Tip invertor": "HF2430U80-H"}, {"Tip invertor": label.split()[0]},
+        ):
+            with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):
+                backup.preview_csv(file_with(metadata=legacy | mismatch), SAMPLE, CFG)
+        with self.assertRaises(ValueError):  # even an otherwise matching file cannot identify a different live profile
+            backup.preview_csv(text, SAMPLE | {"model_code": 22}, CFG)
 
     def test_unreadable_bms_word_explained_but_not_exported_as_a_setting(self):
         sample = SAMPLE | {"bms_reads": {"32": {"raw": 0x7FFF, "problem": "Valoare indisponibilă (0x7FFF)"}},

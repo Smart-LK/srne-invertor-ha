@@ -1,6 +1,6 @@
 # LCD 32 „Interfață BMS”: ce citim și cum verificăm
 
-Pe HF2450S80H / APP 6.64, **legenda meniului nu este valoarea citită**. Nu deducem interfața din protocolul 07, din SOC, din cablaj sau din lipsa alarmei 58. Nici „Necitit” nu înseamnă DIS. Pentru a afla ce raportează aparatul nu trebuie să modifici meniul.
+Pe HF2430S80-H / APP 6.64, **legenda meniului nu este valoarea citită**. Nu deducem interfața din protocolul 07, din SOC, din cablaj sau din lipsa alarmei 58. Nici „Necitit” nu înseamnă DIS. Pentru a afla ce raportează aparatul nu trebuie să modifici meniul.
 
 **Verificat și cu aplicația oficială:** în cele [două citiri iPower NT prin USB](IPOWER-NT-SMX-II.md), PC-ul a primit `E215 = 0x7FFF`, deși a afișat „Disable” și a exportat `0`. `E20A = 780` (78,0 A) și `E21B = 7` (WOW) coincid cu afișajul. Raportul include cadrele cerere/răspuns, tensiunile, ceasul, statisticile și istoricul. Pentru acest rezultat **nu trebuie repetată captura**.
 

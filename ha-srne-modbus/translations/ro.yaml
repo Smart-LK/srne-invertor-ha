@@ -4,7 +4,7 @@ configuration:
     description: Calea reală /dev/serial/by-id/ sau by-path pentru adaptoare identice. Nu selecta portul BMS.
   baud_rate:
     name: Viteză Modbus
-    description: 9600 pentru portul USB-B al HF2450S80H (8N1).
+    description: 9600 pentru portul USB-B al HF2430S80-H (8N1).
   modbus_address:
     name: Adresă slave Modbus
   read_only:

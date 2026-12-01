@@ -1,5 +1,5 @@
 {
-  "model": "Easun SMX/ISI Max II 3.6 kW, SRNE HF2450S80H APP V6.64",
+  "model": "HF2430S80-H",
   "fc03_blocks": {
     "dc": [256, 15],
     "ac": [528, 16],

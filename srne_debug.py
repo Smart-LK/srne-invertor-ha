@@ -4,7 +4,7 @@ srne_debug.py v1.4 - Diagnosticare SRNE Invertor Modbus RTU
 ============================================================
 Unealtă standalone (Linux + pyserial), nu o instalare în /addons pe HAOS.
 Oprește add-on-ul înainte de a deschide portul. Portul WiFi/SmartESS rămâne gol.
-Pentru interpretarea câmpurilor folosește harta HF2450S80H din ha-srne-modbus.
+Pentru interpretarea câmpurilor folosește harta HF2430S80-H din ha-srne-modbus.
 
 Diagnostic doar de citire (PORT este calea identificată a invertorului):
   python3 srne_debug.py --scan

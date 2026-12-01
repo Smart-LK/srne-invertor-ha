@@ -4,7 +4,7 @@ configuration:
     description: Use the actual /dev/serial/by-id/ path, or by-path for indistinguishable adapters. Do not select the BMS.
   baud_rate:
     name: Modbus baud rate
-    description: 9600 for the HF2450S80H USB-B port (8N1).
+    description: 9600 for the HF2430S80-H USB-B port (8N1).
   modbus_address:
     name: Modbus slave ID
   read_only:
