@@ -23,6 +23,7 @@ options:
   energy_voltage_mode: interval
   ac_import_rebuild_from_history: false
   ac_import_offset_kwh: 0.0
+  ac_charger_efficiency_pct: 100.0
   rtc_year_mode: unconfirmed
   fault_history_clear_map: disabled
   read_extended_diagnostics: false
@@ -51,6 +52,7 @@ schema:
   # Keep their fail-closed defaults in options above and in load_config().
   ac_import_rebuild_from_history: bool?
   ac_import_offset_kwh: float(0,1000000000)?
+  ac_charger_efficiency_pct: float(1,100)?
   rtc_year_mode: list(unconfirmed|base_2002|base_2000)?
   fault_history_clear_map: list(disabled|v1_7|v1_96|v2_04)?
   read_extended_diagnostics: bool?

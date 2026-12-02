@@ -110,10 +110,10 @@ class MeterTests(unittest.TestCase):
             PROFILE, protocol_version_raw=196, timestamp="2026-11-29T10:29:49", rtc_day="24-11-29", battery_v_ref_v=27.9
         )
 
-    def sample(self, words, **fields):
+    def sample(self, words, *, efficiency_pct=100.0, **fields):
         data = self.data | fields
         self.now += 1800
-        self.meter.apply(data, lambda: words, now=self.now)
+        self.meter.apply(data, lambda: words, now=self.now, efficiency_pct=efficiency_pct)
         return data
 
     def test_inverter_day_estimate_and_ha_index_without_battery_lifetime_ah(self):
@@ -178,6 +178,16 @@ class MeterTests(unittest.TestCase):
             self.sample([120, 0, 530, 0], battery_v_ref_v=31)["neighbor_import_total_kwh"], 3.558
         )
         self.assertEqual(self.sample([20, 0, 56, 0], serial_number="OTHER")["neighbor_import_total_kwh"], 0)
+
+    def test_lifetime_charge_at_new_efficiency_preserves_previous_ac_kwh(self):
+        self.sample([100, 0, 500, 0])
+        self.assertEqual(self.sample([110, 0, 520, 0])["neighbor_import_total_kwh"], 2.279)
+        self.meter = GridImportMeter(self.directory)
+        self.assertEqual(self.sample([110, 0, 520, 0], efficiency_pct=90)["neighbor_import_total_kwh"], 2.279)
+        # Just the next 10 Ah draw an estimated 0.279 / 0.90 = 0.310 kWh.
+        more = self.sample([120, 0, 520, 0], efficiency_pct=90)
+        self.assertEqual((more["neighbor_import_total_kwh"], more["neighbor_charge_kwh"]), (2.589, 0.589))
+        self.assertEqual(self.sample([120, 0, 530, 0], efficiency_pct=92.5)["neighbor_import_total_kwh"], 3.589)
 
     def test_daily_fallback_never_switches_source_or_bridges_an_unseen_midnight(self):
         d = self.sample(None, grid_charge_today_ah=20, grid_load_today_kwh=5.5)

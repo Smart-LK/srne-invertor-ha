@@ -56,6 +56,7 @@ class RegisterAuditTests(unittest.TestCase):
         defaults = {
             "ac_import_rebuild_from_history": False,
             "ac_import_offset_kwh": 0.0,
+            "ac_charger_efficiency_pct": 100.0,
             "rtc_year_mode": "unconfirmed",
             "fault_history_clear_map": "disabled",
             "read_extended_diagnostics": False,
@@ -73,6 +74,7 @@ class RegisterAuditTests(unittest.TestCase):
             for explicit in (
                 {},
                 {"rtc_year_mode": "base_2002"},
+                {"ac_charger_efficiency_pct": 93.5},
                 {"fault_history_clear_map": "v1_7", "read_extended_diagnostics": True},
             ):
                 path.write_text(json.dumps(saved | explicit))

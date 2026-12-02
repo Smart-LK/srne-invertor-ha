@@ -90,7 +90,7 @@ Citite după primul eșantion, periodic (intervalul lent), la schimbarea alarmel
 
 | Rol | Entitate | Sursă | HA |
 |---|---|---|---|
-| Consum din rețea | **Import energie AC** (`neighbor_import_total_kwh`) | Diferențe kWh consumatori din AC-in + diferențe Ah încărcare din AC-in × V medie (sau Vref) / 1000 | `energy`, `total_increasing` |
+| Consum din rețea | **Import energie AC** (`neighbor_import_total_kwh`) | Diferențe kWh consumatori din AC-in + diferențe Ah încărcare din AC-in × V medie (sau Vref) / (1000 × randament AC→DC ca fracție) | `energy`, `total_increasing` |
 | Producție PV | Energie PV Total (`pv_energy_total_kwh`) | Contor kWh F038–F039 | `energy`, `total_increasing` |
 | Consum la ieșire | Consum Sarcina Total (`load_energy_total_kwh`) | Contor kWh F03A–F03B | `energy`, `total_increasing` |
 | Încărcare acumulator | Energie încărcată în acumulator **(estimată)** (`battery_charge_total_kwh`) | Creșteri F034–F035 în Ah × V medie (sau Vref) / 1000 | `energy`, `total_increasing` |

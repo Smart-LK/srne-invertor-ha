@@ -32,6 +32,11 @@ def lifetime_counts(words):
     return None if None in counts else counts
 
 
+def charge_input_wh(amp_hours, volts, efficiency_pct):
+    """AC drawn by the charger; its Ah counter measures the DC delivered to the battery."""
+    return amp_hours * volts / (efficiency_pct / 100)
+
+
 def plausible_step(old, new, elapsed):
     # Generous sanity envelope (200 Ah/h and 20 kW on this 24 V/3.6 kW model,
     # plus two counter ticks of rounding). NOT a write limit or an estimate of use.
@@ -53,7 +58,7 @@ class Index:
     load_at: float
     sum_ah: int
     sum_load: int
-    charge_wh: float
+    charge_wh: float  # already booked AC input Wh; never rescale this balance on load
     used_v: float
     method: str
 
@@ -104,7 +109,7 @@ class RebuiltIndex(Index):
         return self.offset_kwh + super().value_kwh
 
     @classmethod
-    def seed(cls, window, day, timestamp, now, ref, offset_kwh):
+    def seed(cls, window, day, timestamp, now, ref, offset_kwh, efficiency_pct):
         sum_ah, sum_load = window.sum_with_today()
         return cls(
             source="daily",
@@ -117,14 +122,14 @@ class RebuiltIndex(Index):
             load_at=now,
             sum_ah=sum_ah,
             sum_load=sum_load,
-            charge_wh=sum_ah * ref,
+            charge_wh=charge_input_wh(sum_ah, ref, efficiency_pct),
             used_v=ref,
             method="Istoric 7 zile + azi la Vref",
             offset_kwh=offset_kwh,
             gap_omitted=False,
         )
 
-    def next_day(self, window, day, base, now):
+    def next_day(self, window, day, base, now, efficiency_pct):
         gap = day_distance(self.day, day, base)
         # The RTC may have been set forward rather than actually passing days.
         # Host elapsed time is only a sanity bound; never use it to date a slot.
@@ -142,7 +147,7 @@ class RebuiltIndex(Index):
             load_at=now,
             sum_ah=self.sum_ah + ah,
             sum_load=self.sum_load + load,
-            charge_wh=self.charge_wh + ah * self.vref,
+            charge_wh=self.charge_wh + charge_input_wh(ah, self.vref, efficiency_pct),
             used_v=self.vref if ah else self.used_v,
             method="Interval între zile la Vref" if ah else self.method,
             gap_omitted=self.gap_omitted or gap > 7,
@@ -179,7 +184,7 @@ class GridImportMeter:
                 return
             saved = json.loads(path.read_text(encoding="utf-8"))
             # Migrate ONLY a complete v3.3 file. Price its historical Ah exactly
-            # once with its own saved Vref; keep the same HA statistic and origin.
+            # once with its saved Vref and original implicit 100% efficiency.
             if not isinstance(saved, dict):
                 raise ValueError("format index AC-in nevalid")
             version = saved.get("version")
@@ -220,6 +225,7 @@ class GridImportMeter:
         max_gap=65,
         rebuild=False,
         offset_kwh=0.0,
+        efficiency_pct=100.0,
         history_day=None,
     ):
         """Read/write local index only; read_totals is FC03 on the existing serial owner."""
@@ -236,6 +242,7 @@ class GridImportMeter:
             ref = None
         rebuilt = isinstance(current, RebuiltIndex)
         building = rebuild and not rebuilt
+        data["ac_charger_efficiency_pct"] = efficiency_pct  # configured, not measured or inferred
         window = GridWindow.from_poll(data, history_day)
         if rebuilt:
             data["neighbor_meter_offset_kwh"] = current.offset_kwh
@@ -249,14 +256,15 @@ class GridImportMeter:
                 data.update(neighbor_rebuild_charge_ah=hist_ah, neighbor_rebuild_load_kwh=hist_load / 10)
                 if ref is not None:
                     data["neighbor_rebuild_preview_kwh"] = round(
-                        offset_kwh + (hist_load / 10 + hist_ah * ref / 1000), 3
+                        offset_kwh + (hist_load / 10 + charge_input_wh(hist_ah, ref, efficiency_pct) / 1000),
+                        3,
                     )
         if current:
             data.update(neighbor_meter_since=current.since, neighbor_meter_vref_v=current.vref)
         # A separate view of the inverter's day, even when the HA index is
         # suspended. This rounded display value is never an index increment.
         if window.charge_today is not None and ref is not None:
-            charge_kwh = window.charge_today * ref / 1000
+            charge_kwh = charge_input_wh(window.charge_today, ref, efficiency_pct) / 1000
             data["grid_charge_today_est_kwh"] = round(charge_kwh, 3)
             if window.load_today is not None:
                 data["grid_import_today_est_kwh"] = round(window.load_today / 10 + charge_kwh, 3)
@@ -324,7 +332,7 @@ class GridImportMeter:
                 data["neighbor_meter_status"] = "Data RTC a revenit în trecut; reconstrucție amânată."
                 return
             try:
-                new = RebuiltIndex.seed(window, day, data["timestamp"], now, ref, offset_kwh)
+                new = RebuiltIndex.seed(window, day, data["timestamp"], now, ref, offset_kwh, efficiency_pct)
             except ValueError as exc:
                 self.waiting_history = isinstance(exc, HistoryNotReady)
                 data["neighbor_meter_status"] = f"Reconstrucție în așteptare: {exc} Index nemodificat."
@@ -356,7 +364,7 @@ class GridImportMeter:
             return
         elif rebuilt and day > current.day:
             try:
-                new = current.next_day(window, day, data.get("rtc_year_base"), now)
+                new = current.next_day(window, day, data.get("rtc_year_base"), now, efficiency_pct)
             except ValueError as exc:
                 self.waiting_history = isinstance(exc, HistoryNotReady)
                 self.voltage = VoltageInterval()
@@ -377,7 +385,7 @@ class GridImportMeter:
             )
             new = replace(
                 current,
-                charge_wh=current.charge_wh + delta * used,
+                charge_wh=current.charge_wh + charge_input_wh(delta, used, efficiency_pct),
                 used_v=used,
                 method=method,
                 last_ah=ah,
@@ -423,9 +431,10 @@ class GridImportMeter:
                 return
             if building:
                 _LOGGER.info(
-                    "Index AC-in reconstruit o dată: %.3f kWh, inclusiv offset %.3f kWh.",
+                    "Index AC-in reconstruit o dată: %.3f kWh, inclusiv offset %.3f kWh; randament AC→DC %g%%.",
                     new.value_kwh,
                     offset_kwh,
+                    efficiency_pct,
                 )
             elif current is None:
                 _LOGGER.info("Contor AC-in inițializat la 0 kWh (%s, Vref %.2f V).", status, new.vref)

@@ -99,6 +99,29 @@ class RebuildTests(unittest.TestCase):
         self.assertEqual(original.read_bytes(), before)
         self.forbidden.assert_not_called()
 
+    def test_charger_efficiency_in_preview_seed_and_new_ah_after_restart(self):
+        self.legacy(1)  # suspended old index, not an additional load or offset
+        opts = dict(offset_kwh=12.5, efficiency_pct=90)
+        preview = self.apply(rebuild=False, **opts)
+        self.assertNotIn("neighbor_import_total_kwh", preview)
+        # Six Ah at 27.9 V = 167.4 Wh DC = 186 Wh AC. Neither the 0.1 kWh
+        # direct load nor the 12.5 kWh offset goes through the charger.
+        self.assertEqual(preview["neighbor_rebuild_preview_kwh"], 12.786)
+        self.assertEqual(preview["grid_import_today_est_kwh"], 0.124)  # 4 Ah today
+        built = self.apply(**opts)
+        self.assertEqual(built["neighbor_import_total_kwh"], preview["neighbor_rebuild_preview_kwh"])
+        self.assertEqual((built["neighbor_charge_kwh"], built["neighbor_load_kwh"]), (0.186, 0.1))
+        self.meter = GridImportMeter(self.folder)
+        with patch("grid_meter.save_index", side_effect=AssertionError("no rewrite on config change")):
+            idle = self.apply(at=20030, efficiency_pct=75, rebuild=False, history_day=None)
+        self.assertEqual(idle["neighbor_import_total_kwh"], 12.786)
+        self.assertEqual(idle["grid_import_today_est_kwh"], 0.149)  # separate, current estimate
+        self.assertEqual(idle["ac_charger_efficiency_pct"], 75)
+        more = self.apply(readings(today=(5, 1), battery_voltage=31), at=20060, efficiency_pct=75)
+        # One new Ah at the sampled mean of 30 V adds 40 Wh AC, plus 0.1 kWh to load.
+        self.assertEqual((more["neighbor_conversion_v"], more["neighbor_charge_kwh"]), (30, 0.226))
+        self.assertEqual(more["neighbor_import_total_kwh"], 12.926)
+
     def test_incomplete_stale_invalid_and_real_zero(self):
         for fields, history_day, missing in [
             ({"grid_load_7d_ago_kwh": None}, DAY, "6/7"),
@@ -290,6 +313,8 @@ class RebuildTests(unittest.TestCase):
                 return [0, 1, 0, 0, 0, 0, 0] if n < 2 else [0, 0, 1, 0, 0, 0, 0]
             if reg == 0xF03C:
                 return ([4, 0] if n < 2 else [1, 1]) + [0] * 4
+            if (reg, count) == (0xF034, 8):
+                return [100, 0, 200, 0, 345, 0, 678, 0]  # all-source DC, PV and load, no charger correction
             if reg in (0xF000, 0xF007, 0xF00E, 0xF01C):
                 return [200] * count  # catching accidental use of even one other history series
             if reg == 0xE000:
@@ -312,7 +337,10 @@ class RebuildTests(unittest.TestCase):
         mb = Mock(last_read_exception=None)
         mb.read_registers.side_effect = read
         cfg = app.DEFAULTS | dict(
-            write_lock=True, ac_import_rebuild_from_history=True, ac_import_offset_kwh=10.0
+            write_lock=True,
+            ac_import_rebuild_from_history=True,
+            ac_import_offset_kwh=10.0,
+            ac_charger_efficiency_pct=90,
         )
         self.enterContext(patch.object(app.mqtt, "Client"))
         bridge = app.MqttBridge(cfg)
@@ -326,7 +354,15 @@ class RebuildTests(unittest.TestCase):
             self.assertRaises(StopIteration),
         ):
             app.poll_session(mb, bridge, cfg)
-        self.assertEqual([d.get("neighbor_import_total_kwh") for d in samples], [None, 10.267, None, 10.395])
+        self.assertEqual([d.get("neighbor_import_total_kwh") for d in samples], [None, 10.286, None, 10.417])
+        state = samples[-1]
+        self.assertEqual(
+            (state["grid_charge_today_est_kwh"], state["grid_import_today_est_kwh"]), (0.031, 0.131)
+        )
+        self.assertEqual(
+            (state["battery_charge_total_kwh"], state["battery_discharge_total_kwh"]), (2.79, 5.58)
+        )
+        self.assertEqual((state["pv_energy_total_kwh"], state["load_energy_total_kwh"]), (34.5, 67.8))
         self.assertEqual(mb.read_registers.call_args_list.count(call(0xF015, 7)), 2)
         self.assertEqual(mb.read_registers.call_args_list.count(call(0xF023, 7)), 2)
         self.assertEqual(samples[-1]["neighbor_meter_offset_kwh"], 10)
@@ -335,10 +371,11 @@ class RebuildTests(unittest.TestCase):
         mb.write_registers.assert_not_called()
         mb.sync_rtc.assert_not_called()
 
-    def test_config_is_optional_and_validates_the_offset_even_with_rebuild_disabled(self):
+    def test_config_validates_import_options_even_with_rebuild_disabled(self):
         path = self.folder / "options.json"
         for key, invalid in [
             ("ac_import_rebuild_from_history", [1, "true", None]),
+            ("ac_charger_efficiency_pct", [True, "90", None, -1, 0, 0.9, 100.01, float("nan"), float("inf")]),
             ("ac_import_offset_kwh", [-1, True, "12,5", None, float("nan"), float("inf"), 1_000_000_001]),
         ]:
             for value in invalid:

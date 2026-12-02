@@ -22,6 +22,9 @@ configuration:
   ac_import_offset_kwh:
     name: AC import offset before the history window (kWh)
     description: Meter reading before the oldest included day, not today's reading. Use zero if the available window covers all import. Applied once at rebuild, never at each restart.
+  ac_charger_efficiency_pct:
+    name: AC-to-DC charger efficiency (%)
+    description: Percentage from 1 to 100. Enter 90 for 90%, not 0.9. AC energy drawn for charging is DC energy divided by efficiency. 100 keeps the lossless estimate. Applies to the rebuild and new Ah, never to AC loads, the offset or previously saved kWh.
   rtc_year_mode:
     name: Inverter clock year (LCD 39 and history)
     description: The default unconfirmed mode shows raw YY without a calendar year and blocks clock sync. Choose a base only after comparing the raw year with LCD 39. Changing this option does not write to the inverter.

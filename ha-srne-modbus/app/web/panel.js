@@ -489,6 +489,7 @@ function render() {
   $("history-read").disabled = !snapshot.can_read_history;
   $("import-index").textContent = fmt(d.neighbor_import_total_kwh, "kWh") + " · index HA estimat";
   const ref = d.neighbor_meter_vref_v ?? d.battery_v_ref_v;
+  const efficiency = fmt(d.ac_charger_efficiency_pct, "%");
   const rebuilt = d.neighbor_meter_offset_kwh != null;
   const since = d.neighbor_meter_since?.slice(0, 19).replace("T", " ");
   $("meter-info").textContent =
@@ -500,12 +501,12 @@ function render() {
       (d.neighbor_rebuild_charge_ah == null
         ? ""
         : `Sarcină: ${fmt(d.neighbor_rebuild_load_kwh, "kWh")}; încărcare: ${fmt(d.neighbor_rebuild_charge_ah, "Ah")}${ref == null ? "" : " la " + fmt(ref, "V")}. `) +
-      `Index propus: ${fmt(d.neighbor_rebuild_preview_kwh, "kWh")}.` +
+      `Randament AC→DC: ${efficiency}. Index propus: ${fmt(d.neighbor_rebuild_preview_kwh, "kWh")}.` +
       (d.neighbor_saved_index_kwh == null
         ? ""
         : ` Index local salvat: ${fmt(d.neighbor_saved_index_kwh, "kWh")} (nu se adună).`);
   $("rebuild-help").textContent = rebuilt
-    ? "De acum se adaugă numai energia nouă. Poți dezactiva opțiunea de reconstrucție."
+    ? "Poți dezactiva reconstrucția. Dacă schimbi randamentul, indexul îl folosește numai pentru Ah noi."
     : "În Configurarea add-on-ului, offsetul este indexul de dinaintea celor 7 zile. După backup și verificare, activează reconstrucția o singură dată. HA primește indexul acum, nu retroactiv. Nu este necesar R/W.";
   $("csv-export").disabled = !(d.serial_number && d.fw_boot_version);
   for (const b of $("csv-plan").querySelectorAll("button"))
@@ -523,17 +524,16 @@ function render() {
   values("grid-today", [
     ["Rețea → sarcină (F03D)", "grid_load_today_kwh", "kWh"],
     ["Rețea → acumulator (F03C)", "grid_charge_today_ah", "Ah"],
-    ["Încărcare din rețea (estimată)", "grid_charge_today_est_kwh", "kWh"],
+    ["AC absorbit pentru încărcare (estimat)", "grid_charge_today_est_kwh", "kWh"],
     ["Import de azi (estimat)", "grid_import_today_est_kwh", "kWh"],
   ]);
   $("grid-today-help").textContent =
-    (ref == null
-      ? "Conversia Ah în kWh așteaptă Vref."
-      : `Pentru ziua invertorului, Ah se convertesc la Vref: ${fmt(ref, "V")}.`) +
-    " Pierderile încărcătorului nu sunt măsurate. Nu aduna separat totalul de azi la indexul HA.";
+    ref == null || d.ac_charger_efficiency_pct == null
+      ? "Estimarea pentru încărcare așteaptă Vref și randamentul configurat."
+      : `La Vref ${fmt(ref, "V")}, energia DC se împarte la randamentul configurat (${efficiency}) pentru a estima energia AC de încărcare. Sarcina AC se adaugă fără corecție.`;
   values("counters", [
     ["Sarcină alimentată din rețea", "neighbor_load_kwh", "kWh"],
-    ["Încărcare din rețea (estimată)", "neighbor_charge_kwh", "kWh"],
+    ["AC absorbit pentru încărcare (estimat)", "neighbor_charge_kwh", "kWh"],
     ["Producție PV totală", "pv_energy_total_kwh", "kWh"],
     ["Energie totală la ieșire", "load_energy_total_kwh", "kWh"],
     ["Încărcare acumulator", "battery_charge_total_ah", "Ah"],
@@ -548,6 +548,7 @@ function render() {
     ["Conversie AC", "neighbor_conversion", ""],
     ["Tensiune de conversie AC", "neighbor_conversion_v", "V"],
     ["Vref contor AC", "neighbor_meter_vref_v", "V"],
+    ["Randament AC→DC configurat", "ac_charger_efficiency_pct", "%"],
     ["Conversie la încărcare", "battery_charge_conversion", ""],
     ["Tensiune la conversie", "battery_charge_conversion_v", "V"],
     ["Conversie la descărcare", "battery_discharge_conversion", ""],
