@@ -1,5 +1,13 @@
 # Changelog — SRNE Invertor Modbus HA Addon
 
+## [3.7.2]
+
+- **Randament încărcător AC→DC** (`ac_charger_efficiency_pct`, 1–100%, implicit 100%): estimarea de azi, propunerea din istoric și Ah nou contorizați folosesc energia DC împărțită la randament. Nu modifică energia livrată direct sarcinii, offsetul, contoarele DC ale bateriei sau kWh deja acumulați. Setare locală, fără scriere în invertor.
+- **[Reconstrucție opțională a indexului AC-in](PANEL.md#reconstrucție-din-istoric-și-offset):** previzualizare în Energie și `ac_import_rebuild_from_history` + `ac_import_offset_kwh` în Configurare. Se însumează o dată ambele serii AC pe 7 zile complete și azi, inclusiv dacă `001C` nu confirmă `F046`. Offsetul precedă fereastra, nu se adună la fiecare pornire. Sursa veche rămâne pe disc; aceeași entitate HA continuă din diferențe validate, fără a număra o zi de două ori.
+- **Import din rețea:** în Energie sunt vizibile simultan sarcina (kWh), încărcarea acumulatorului (Ah), conversia încărcării la Vref și suma estimată pentru ziua invertorului. Estimarea zilei rămâne separată de indexul HA. Dacă indexul nu poate fi publicat, cardul principal arată motivul; lipsa unei componente sau a zilei RTC nu devine zero.
+- Pe profilul HF identificat, dacă blocul uzual nu furnizează `F03C` sau `F03D`, se încearcă numai citirea cuvântului lipsă, prin FC03, ca în capturile iPower. La inițializare, Vref nu mai așteaptă totalul în Ah al bateriei (`F034/F035`), care nu intră în calculul importului AC. Fără solicitarea explicită de reconstrucție se păstrează sursa, originea și formatul indexului existent.
+- **Scriere meniu 04:** [verificarea la nivel de cadru](AUDIT-REGISTRE-HF.md#verificarea-scrierii-din-meniul-04). Detaliile comenzii indică FC06/un singur registru când transmisia este cunoscută. Nicio nouă scriere, reîncercare sau modificare a tensiunilor permise.
+
 ## [3.7.1] — 2026-11-29
 
 - **Model corectat:** `HF2450S80H` → `HF2430S80-H` în Home Assistant, în panou și în exporturile CSV. Identificatorul MQTT bazat pe serie și entitățile nu se schimbă. CSV-urile anterioare cu eticheta greșită sunt în continuare acceptate dacă se potrivesc codul model, APP și BootApp. [Comparația cu proiectul HF de referință](AUDIT-REGISTRE-HF.md#comparație-cu-srne-hybrid-inverter-monitor).

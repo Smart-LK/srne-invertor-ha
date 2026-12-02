@@ -59,12 +59,14 @@ class EnergyTests(unittest.TestCase):
             path.write_text(json.dumps(old))
             meter = app.GridImportMeter(folder)
 
-            def at(t, ah, load, voltage, mode="interval", **extra):
+            def at(t, ah, load, voltage, mode="interval", efficiency_pct=100, **extra):
                 d = PROFILE | {"protocol_version_raw": 196, "battery_voltage": voltage, **extra}
-                meter.apply(d, lambda: [ah, 0, load, 0], now=t, mode=mode, max_gap=60)
+                meter.apply(
+                    d, lambda: [ah, 0, load, 0], now=t, mode=mode, max_gap=60, efficiency_pct=efficiency_pct
+                )
                 return d
 
-            self.assertEqual(at(1010, 50, 100, 30)["neighbor_import_total_kwh"], 1.779)
+            self.assertEqual(at(1010, 50, 100, 30, efficiency_pct=90)["neighbor_import_total_kwh"], 1.779)
             self.assertEqual(at(1040, 50, 101, 32)["neighbor_import_total_kwh"], 1.879)  # load only
             d = at(1070, 51, 101, 30)
             self.assertEqual(d["neighbor_conversion_v"], 31)

@@ -391,6 +391,7 @@ function render() {
   $("sample").textContent = d.timestamp
     ? `Telemetrie: ${d.timestamp.slice(0, 19).replace("T", " ")} · Praguri: ${(d.slow_read_at || "necitite").replace("T", " ")}`
     : "Aștept o citire nouă de la invertor.";
+  const meterStatus = d.neighbor_meter_status || "În așteptarea datelor pentru contorul AC-in.";
   const metrics = [
     ["Putere PV", "pv_power", "W"],
     ["Sarcină AC", "ac_active_power", "W"],
@@ -403,6 +404,11 @@ function render() {
       const n = el("div", null, "metric");
       n.append(el("small", label), el("strong", fmt(d[key], unit)));
       if (key === "ac_active_power") n.append(el("small", d.ac_load_source || "Sursă nedeterminată"));
+      if (key === "neighbor_import_total_kwh") {
+        if (d[key] == null) n.append(el("small", meterStatus));
+        if (d.grid_import_today_est_kwh != null)
+          n.append(el("small", `Astăzi: ≈ ${fmt(d.grid_import_today_est_kwh, "kWh")}`));
+      }
       return n;
     }),
   );
@@ -481,10 +487,27 @@ function render() {
     d.fault_clear_held ||
     !(d.fault_count > 0);
   $("history-read").disabled = !snapshot.can_read_history;
-  $("import-index").textContent = fmt(d.neighbor_import_total_kwh, "kWh") + " · estimat";
+  $("import-index").textContent = fmt(d.neighbor_import_total_kwh, "kWh") + " · index HA estimat";
+  const ref = d.neighbor_meter_vref_v ?? d.battery_v_ref_v;
+  const efficiency = fmt(d.ac_charger_efficiency_pct, "%");
+  const rebuilt = d.neighbor_meter_offset_kwh != null;
+  const since = d.neighbor_meter_since?.slice(0, 19).replace("T", " ");
   $("meter-info").textContent =
-    (d.neighbor_meter_status || "În așteptarea contoarelor AC-in.") +
-    (d.neighbor_meter_since ? ` · de la ${d.neighbor_meter_since.slice(0, 19).replace("T", " ")}` : "");
+    meterStatus + (since ? ` · ${rebuilt ? "reconstruit la" : "de la"} ${since}` : "");
+  $("grid-rebuild").hidden = !rebuilt && d.neighbor_history_days == null;
+  $("rebuild-info").textContent = rebuilt
+    ? `Offset inclus în index: ${fmt(d.neighbor_meter_offset_kwh, "kWh")}. Istoricul și offsetul nu se adaugă din nou.`
+    : `Previzualizare: ${d.neighbor_history_days ?? 0}/7 zile complete + azi, cu offset ${fmt(d.neighbor_rebuild_offset_kwh, "kWh")}. ` +
+      (d.neighbor_rebuild_charge_ah == null
+        ? ""
+        : `Sarcină: ${fmt(d.neighbor_rebuild_load_kwh, "kWh")}; încărcare: ${fmt(d.neighbor_rebuild_charge_ah, "Ah")}${ref == null ? "" : " la " + fmt(ref, "V")}. `) +
+      `Randament AC→DC: ${efficiency}. Index propus: ${fmt(d.neighbor_rebuild_preview_kwh, "kWh")}.` +
+      (d.neighbor_saved_index_kwh == null
+        ? ""
+        : ` Index local salvat: ${fmt(d.neighbor_saved_index_kwh, "kWh")} (nu se adună).`);
+  $("rebuild-help").textContent = rebuilt
+    ? "Poți dezactiva reconstrucția. Dacă schimbi randamentul, indexul îl folosește numai pentru Ah noi."
+    : "În Configurarea add-on-ului, offsetul este indexul de dinaintea celor 7 zile. După backup și verificare, activează reconstrucția o singură dată. HA primește indexul acum, nu retroactiv. Nu este necesar R/W.";
   $("csv-export").disabled = !(d.serial_number && d.fw_boot_version);
   for (const b of $("csv-plan").querySelectorAll("button"))
     b.disabled = !snapshot.writable || b.dataset.sent === "true";
@@ -498,9 +521,19 @@ function render() {
     );
   if (group === "Energie") renderWeek();
   if (group === "Diagnostic protocol") renderDiagnostics(d);
+  values("grid-today", [
+    ["Rețea → sarcină (F03D)", "grid_load_today_kwh", "kWh"],
+    ["Rețea → acumulator (F03C)", "grid_charge_today_ah", "Ah"],
+    ["AC absorbit pentru încărcare (estimat)", "grid_charge_today_est_kwh", "kWh"],
+    ["Import de azi (estimat)", "grid_import_today_est_kwh", "kWh"],
+  ]);
+  $("grid-today-help").textContent =
+    ref == null || d.ac_charger_efficiency_pct == null
+      ? "Estimarea pentru încărcare așteaptă Vref și randamentul configurat."
+      : `La Vref ${fmt(ref, "V")}, energia DC se împarte la randamentul configurat (${efficiency}) pentru a estima energia AC de încărcare. Sarcina AC se adaugă fără corecție.`;
   values("counters", [
     ["Sarcină alimentată din rețea", "neighbor_load_kwh", "kWh"],
-    ["Încărcare din rețea (estimată)", "neighbor_charge_kwh", "kWh"],
+    ["AC absorbit pentru încărcare (estimat)", "neighbor_charge_kwh", "kWh"],
     ["Producție PV totală", "pv_energy_total_kwh", "kWh"],
     ["Energie totală la ieșire", "load_energy_total_kwh", "kWh"],
     ["Încărcare acumulator", "battery_charge_total_ah", "Ah"],
@@ -515,8 +548,7 @@ function render() {
     ["Conversie AC", "neighbor_conversion", ""],
     ["Tensiune de conversie AC", "neighbor_conversion_v", "V"],
     ["Vref contor AC", "neighbor_meter_vref_v", "V"],
-    ["Sarcină din rețea astăzi", "grid_load_today_kwh", "kWh"],
-    ["Încărcare din rețea astăzi", "grid_charge_today_ah", "Ah"],
+    ["Randament AC→DC configurat", "ac_charger_efficiency_pct", "%"],
     ["Conversie la încărcare", "battery_charge_conversion", ""],
     ["Tensiune la conversie", "battery_charge_conversion_v", "V"],
     ["Conversie la descărcare", "battery_discharge_conversion", ""],
@@ -528,6 +560,7 @@ function render() {
   $("receipt").hidden = !receipt;
   if (receipt)
     $("receipt-words").textContent =
+      (receipt.ack != null ? "FC06 · un singur registru de 16 biți · " : "") +
       `${receipt.register} · cuvinte brute: înainte ${receipt.before_raw ?? "—"} / cerut ${receipt.requested_raw ?? "—"} / recitit ${receipt.readback_raw ?? "—"}.`;
   if (snapshot.result && $("result").textContent !== snapshot.result) {
     $("result").textContent = snapshot.result;

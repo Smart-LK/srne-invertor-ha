@@ -88,18 +88,22 @@ class BatteryEnergy:
                 except FileNotFoundError:
                     if self.channels:
                         raise ValueError("Vref lipsește din datele persistente ale acestui index") from None
+                    # Vref depends on the pack settings, not on F034/F035. The
+                    # AC-in day counters can be readable without battery totals.
                     if (
                         data.get("bat_nominal_volt_v") != 24
                         or not data.get("bat_float_chg_volt_v")
                         or not data.get("bat_over_dischg_volt_v")
-                        or "battery_charge_total_ah" not in data
                     ):
                         return
                     values = {
                         "float_v": data["bat_float_chg_volt_v"],
                         "cutoff_v": data["bat_over_dischg_volt_v"],
                     }
-                    reference = self.validate(values)
+                    try:
+                        reference = self.validate(values)
+                    except ValueError:
+                        return  # unusable live thresholds; wait for a valid pair, don't replace any index
                     save_index(path, values)
                 self.reference = reference
                 _LOGGER.info(

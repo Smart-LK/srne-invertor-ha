@@ -65,6 +65,27 @@ class CaptureTests(unittest.TestCase):
         mb.write_register.assert_not_called()
         mb.write_registers.assert_not_called()
 
+    def test_daily_ac_in_recovers_only_missing_words_as_ipower_reads_them(self):
+        # Capture: F03C × 1 -> 0 Ah, F03D × 1 -> 1 (0.1 kWh).
+        # Missing/partial grouped reads below are simulated, not field diagnoses.
+        for recover, group, singles, calls, ah, kwh in (
+            (True, None, [[0], [1]], [0xF03C, 0xF03D], 0, 0.1),
+            (True, [0, 0xFFFF, 89, 5, 0, 0], [[1]], [0xF03D], 0, 0.1),
+            (True, [0x7FFF, 0, 89, 5, 0, 0], [[4]], [0xF03C], 4, 0),
+            (True, [0, 0, 89, 5, 0, 0], [], [], 0, 0),
+            (True, None, [[0xFFFF], None], [0xF03C, 0xF03D], None, None),
+            (False, None, [], [], None, None),
+        ):
+            with self.subTest(recover=recover, group=group, singles=singles):
+                mb = Mock()
+                mb.read_registers.side_effect = [group, *singles]
+                data = app.read_work_today(mb, recover)
+                self.assertEqual((data.get("grid_charge_today_ah"), data.get("grid_load_today_kwh")), (ah, kwh))
+                self.assertEqual(data.get("inv_work_today_min"), group[2] if group else None)
+                self.assertEqual(mb.read_registers.call_args_list, [call(0xF03C, 6), *(call(a, 1) for a in calls)])
+                mb.write_register.assert_not_called()
+                mb.write_registers.assert_not_called()
+
     def test_week_has_six_separate_relative_series_and_unscaled_hours(self):
         blocks = {
             0xF000: [9, 3, 0, 7, 1, 6, 6],

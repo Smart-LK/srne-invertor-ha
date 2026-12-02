@@ -14,7 +14,7 @@ HAOS pe Dell Wyse (master) ── USB-A ↔ USB-B ── invertor (slave Modbus)
 
 **Modelul și puterea sunt lucruri diferite:** [proiectul de referință](https://github.com/shakthisachintha/SRNE-Hybrid-Inverter-Monitor/blob/edbba96ac91782b1559489a24b7b1d00ab33380f/README.md#L40-L44) listează 3 kW; exemplarul Easun raportează **3,60 kW** în iPower. [Comparația registrelor și a celor patru comenzi](ha-srne-modbus/AUDIT-REGISTRE-HF.md#comparație-cu-srne-hybrid-inverter-monitor).
 
-## Panou invertor · 3.7.1
+## Panou invertor · 3.7.2
 
 **Deschide interfața web** pe pagina add-on-ului. În fila cu **R/W** poți edita, de exemplu, `07_Limită de curent total de încărcare`, `08_Profil acumulator` sau `11_Tensiune de menținere`. Confirmi un singur meniu; panoul recitește registrul. Dacă invertorul păstrează valoarea veche, vezi **cerut / recitit**, nu o confirmare falsă. Nu trebuie să întrerupi bucla BMS.
 
@@ -23,7 +23,7 @@ HAOS pe Dell Wyse (master) ── USB-A ↔ USB-B ── invertor (slave Modbus)
 - **Acumulator:** în buclă închisă, SOC și tensiunea vin de la BMS prin invertor. În buclă deschisă, SOC este estimat de invertor. Conversia Ah → kWh rămâne o estimare. [LCD 32/33: citirea brută, sursele și comparația cu aplicația SRNE](ha-srne-modbus/REGISTRE-SMX-II.md).
 - **Erori:** poți **reciti istoricul fără ștergere**, chiar și în R. Dacă după ACK rămân aceleași înregistrări, ele rămân vizibile și comanda nu se repetă pe aceeași listă. Alarmele LCD active sunt separate. La **39** și în P10 vezi implicit ziua, luna, ora și **YY brut**. Anul calendaristic se afișează numai după alegerea bazei comparate cu LCD-ul; nici iPower, nici ora HA nu datează singure o eroare.
 - **Scrieri MQTT:** alegi local numerele LCD în `mqtt_write_allowlist`, deschizi R/W pentru cel mult 5 minute și trimiți o valoare în unități LCD. Rezultatul separă refuzul invertorului de o scriere confirmată prin recitire. [Configurare, topicuri și exemplu →](ha-srne-modbus/DOCS.md#scriere-protejată-prin-mqtt)
-- **Energie:** șase serii zilnice; totalul seriei selectate însumează cele șapte zile încheiate, fără azi, numai când toate au fost citite. [Rezultatele verificate pe USB →](ha-srne-modbus/IPOWER-NT-SMX-II.md)
+- **Energie:** vezi separat importul de azi (rețea → sarcină în kWh, rețea → acumulator în Ah și conversia estimată) și [indexul continuu pentru HA](ha-srne-modbus/PANEL.md#contor-import-energie-ac). Un index suspendat poate fi [reconstruit din cele două serii AC-in pe 7 zile, azi și un offset](ha-srne-modbus/PANEL.md#reconstrucție-din-istoric-și-offset), fără a modifica invertorul. Lângă offset poți seta randamentul încărcătorului AC→DC: corectează doar energia pentru încărcare, nu sarcina în bypass. Rămân cele șase serii zilnice; totalul seriei selectate însumează cele șapte zile încheiate, fără azi, numai când toate au fost citite. [Rezultatele verificate pe USB →](ha-srne-modbus/IPOWER-NT-SMX-II.md)
 - **Setări CSV:** export și previzualizare în R, aplicare individuală în R/W. MQTT rămâne doar pentru citire cu opțiunile implicite.
 
 [Meniuri disponibile, limite și proveniența valorilor →](ha-srne-modbus/PANEL.md)
