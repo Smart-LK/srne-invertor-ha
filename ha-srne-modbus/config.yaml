@@ -1,6 +1,6 @@
 name: "SRNE Invertor Modbus"
 description: "Easun/SRNE HF2430S80-H: USB-B Modbus RTU → MQTT Discovery. Doar citire implicit."
-version: "3.7.1"
+version: "3.7.2"
 # Păstrăm slug-ul din 3.0.1 pentru actualizare în loc, inclusiv opțiunile salvate.
 slug: srne_invertor
 url: https://github.com/Smart-LK/srne-invertor-ha
@@ -21,6 +21,8 @@ options:
   read_only: true
   write_lock: false
   energy_voltage_mode: interval
+  ac_import_rebuild_from_history: false
+  ac_import_offset_kwh: 0.0
   rtc_year_mode: unconfirmed
   fault_history_clear_map: disabled
   read_extended_diagnostics: false
@@ -45,8 +47,10 @@ schema:
   read_only: bool
   write_lock: bool
   energy_voltage_mode: list(interval|fixed)
-  # An older HA form can omit these three keys when saving e.g. write_lock.
+  # An older HA form can omit newer options when saving e.g. write_lock.
   # Keep their fail-closed defaults in options above and in load_config().
+  ac_import_rebuild_from_history: bool?
+  ac_import_offset_kwh: float(0,1000000000)?
   rtc_year_mode: list(unconfirmed|base_2002|base_2000)?
   fault_history_clear_map: list(disabled|v1_7|v1_96|v2_04)?
   read_extended_diagnostics: bool?

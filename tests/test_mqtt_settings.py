@@ -144,6 +144,37 @@ class MqttSettingTests(unittest.TestCase):
         self.assertEqual(self.process(old)["status"], "blocked")
         self.assertEqual(self.wire.frames, [])
 
+    def test_field_menu_04_from_panel_sends_one_fc06_not_a_block(self):
+        self.wire.words[0xE01B] = 130
+        self.b.publish(SAMPLE | {"bat_switch_to_line_v": 26}, PROFILE)
+        lease = self.b.set_access(True)["token"]
+        with patch.object(self.wire, "write", wraps=self.wire.write) as tx:
+            self.b.submit_panel("lcd_04", "26,2", lease)
+            receipt = self.process()
+        self.assertEqual(self.wire.frames, [(3, 0xE000, 5), (3, 0xE00F, 16), (6, 0xE01B, 131), (3, 0xE00F, 16)])
+        self.assertEqual(tx.call_args_list[2].args, (bytes.fromhex("01 06 E0 1B 00 83 8F AC"),))
+        self.assertEqual(receipt, {"source": "panel", "menu": "04", "register": "0xE01B", "unit": "V",
+            "status": "refused", "before": 26, "requested": 26.2, "readback": 26, "before_raw": 130,
+            "requested_raw": 131, "readback_raw": 130, "exception": "0x0B", "ack": False})
+        self.assertIsNone(self.b.wait_command(0))
+
+    def test_four_common_setters_match_reference_fc06_bytes(self):
+        # Generated independently with the four upstream Python setters at
+        # edbba96 and minimalmodbus, using an in-memory transport, not a device.
+        self.wire.words.update({0xE204: 0, 0xE20F: 0, 0xE20A: 380})
+        lease = self.b.set_access(True)["token"]
+        for key, payload, frame in [
+            ("output_priority", "2", "01 06 E2 04 00 02 7F B2"),
+            ("chg_source", "3", "01 06 E2 0F 00 03 CF B0"),
+            ("total_charge_limit", "40", "01 06 E2 0A 01 90 9E 4C"),
+            ("ac_charge_limit", "25", "01 06 E2 05 00 FA 2F F0"),
+        ]:
+            with self.subTest(key=key), patch.object(self.wire, "write", wraps=self.wire.write) as tx:
+                self.b.submit_panel(key, payload, lease)
+                self.assertEqual(self.process()["status"], "applied")
+                writes = [c.args[0] for c in tx.call_args_list if c.args[0][1] != 3]
+                self.assertEqual(writes, [bytes.fromhex(frame)])
+
     def test_thresholds_and_bms_current_refused_with_real_wire_exception_and_readback(self):
         for key, nr, text, physical, reg, word, before, actual in [
             ("lcd_04", "04", "26,8", 26.8, 0xE01B, 134, 135, 27), ("lcd_04", "04", "26", 26, 0xE01B, 130, 135, 27),

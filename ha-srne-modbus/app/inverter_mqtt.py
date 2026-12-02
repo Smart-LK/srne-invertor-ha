@@ -31,6 +31,7 @@ from backup_supply import BackupSupply
 from battery_source import LABELS, provenance, read_bms_menu, read_bms_state
 from energy import BatteryEnergy
 from fault_history import FaultHistory
+from grid_history import WEEK_DAYS, valid_offset
 from grid_meter import GridImportMeter, counter32
 from lcd_parameters import LCD_BY_COMMAND, LCD_BY_NUMBER, LCDParameter, PACK_TYPES, REMOTE_NUMERIC_MENUS
 from panel import (BLOCKS, BY_COMMAND, CURRENT_LIMITS, LIMIT_BY_COMMAND, MODEL, ON_OFF, PANEL_COMMANDS, SETTINGS,
@@ -63,6 +64,8 @@ DEFAULTS = {
     "read_only":           True,  # MQTT commands disabled by default; admin web unlock is local
     "write_lock":          False,  # optional absolute FC03-only policy, including Ingress
     "energy_voltage_mode": "interval",
+    "ac_import_rebuild_from_history": False,
+    "ac_import_offset_kwh": 0.0,
     "rtc_year_mode":       "unconfirmed",
     "fault_history_clear_map": "disabled",
     "read_extended_diagnostics": False,
@@ -92,6 +95,10 @@ def load_config(options_path="/data/options.json") -> dict:
         raise ValueError("read_only trebuie să fie true sau false")
     if not isinstance(cfg["write_lock"], bool) or cfg["energy_voltage_mode"] not in ("interval", "fixed"):
         raise ValueError("write_lock sau energy_voltage_mode invalid")
+    if type(cfg["ac_import_rebuild_from_history"]) is not bool:
+        raise ValueError("ac_import_rebuild_from_history trebuie să fie true sau false")
+    if not valid_offset(cfg["ac_import_offset_kwh"]):
+        raise ValueError("ac_import_offset_kwh: număr între 0 și 1 000 000 000 kWh")
     if not isinstance(cfg["allow_service_commands"], bool):
         raise ValueError("allow_service_commands trebuie să fie true sau false")
     if not isinstance(cfg["rtc_year_mode"], str) or cfg["rtc_year_mode"] not in YEAR_BASES:
@@ -411,18 +418,31 @@ def parse_f034(regs: list) -> dict:
 
 
 # Relative days, not PC calendar dates. Keep the existing MQTT key names.
-WEEK_DAYS = ("yesterday", "2d_ago", "3d_ago", "4d_ago", "5d_ago", "6d_ago", "7d_ago")
 WEEK_SERIES = (("pv_energy", "kwh"), ("bat_chg", "ah"), ("bat_dischg", "ah"),
                ("grid_charge", "ah"), ("load_energy", "kwh"), ("grid_load", "kwh"))
 
 
-def parse_f03c(regs: list) -> dict:
-    result = {}
-    for i, (key, scale) in enumerate((("grid_charge_today_ah", 1), ("grid_load_today_kwh", 10),
-                                      ("inv_work_today_min", 1), ("grid_work_today_min", 1))):
-        if i < len(regs) and not _is_unset(regs[i]):
-            result[key] = regs[i] if scale == 1 else regs[i] / scale
-    return result
+F03C_FIELDS = (("grid_charge_today_ah", 1), ("grid_load_today_kwh", 10),
+               ("inv_work_today_min", 1), ("grid_work_today_min", 1))
+
+
+def parse_f03c(regs: list, offset=0) -> dict:
+    return {key: raw if scale == 1 else raw / scale
+            for raw, (key, scale) in zip(regs, F03C_FIELDS[offset:]) if not _is_unset(raw)}
+
+
+def read_work_today(mb, recover_grid):
+    start, count = BLOCKS["work_today"]
+    data = parse_f03c(mb.read_registers(start, count) or [])
+    if recover_grid:
+        # iPower on this HF read F03C and F03D separately. Preserve working
+        # grouped reads (including a real zero); recover only this poll's gaps.
+        for offset, (key, _) in enumerate(F03C_FIELDS[:2]):
+            if key not in data:
+                words = mb.read_registers(start + offset, 1)
+                if words and len(words) == 1:
+                    data.update(parse_f03c(words, offset))
+    return data
 
 
 def parse_battery_settings(r1, r2, r3) -> dict:
@@ -536,7 +556,7 @@ def read_product_info(mb: ModbusRTU) -> dict:
 
 # --- Fast poll ----------------------------------------------------------------
 
-def read_fast(mb: ModbusRTU, retry_dc=False, *, year_base=None) -> dict | None:
+def read_fast(mb: ModbusRTU, retry_dc=False, *, year_base=None, recover_grid=False) -> dict | None:
     result={"timestamp":datetime.now().isoformat()}
     r=mb.read_registers(*BLOCKS["dc"])
     if r is None and retry_dc:
@@ -549,6 +569,7 @@ def read_fast(mb: ModbusRTU, retry_dc=False, *, year_base=None) -> dict | None:
     if r and len(r) == 16 and not all(map(_is_unset, r)):
         result["_ac_at"] = time.monotonic()
         result.update(parse_p02_ac_v196(r)); time.sleep(0.12)
+    rtc_start = time.monotonic()
     r=mb.read_registers(*BLOCKS["rtc_temperatures"])
     if r:
         # iPower's 0204×31 contains the entire same-address AC frame. If the
@@ -573,8 +594,18 @@ def read_fast(mb: ModbusRTU, retry_dc=False, *, year_base=None) -> dict | None:
     if r: result.update(parse_f02c(r)); time.sleep(0.1)
     r=mb.read_registers(*BLOCKS["totals"])
     if r: result.update(parse_f034(r)); time.sleep(0.1)
-    r=mb.read_registers(*BLOCKS["work_today"])
-    if r: result.update(parse_f03c(r))
+    today = read_work_today(mb, recover_grid)
+    if result.get("rtc_day"):
+        # F03C/F03D are read AFTER the RTC. Its seconds are truncated: from
+        # 23:59:59 onward even an immediate read might belong to tomorrow.
+        _, day_hour, minute_second = result["rtc_words"]
+        minute, second = divmod(minute_second, 256)
+        remaining = 86399 - ((day_hour & 0xFF) * 3600 + minute * 60 + second)
+        if time.monotonic() - rtc_start >= remaining:
+            today.pop("grid_charge_today_ah", None)
+            today.pop("grid_load_today_kwh", None)
+            result["grid_day_uncertain"] = True
+    result.update(today)
     return result
 
 # --- Slow poll ----------------------------------------------------------------
@@ -774,7 +805,7 @@ def publish_discovery(client, cfg: dict, pi: dict, bms_link="unknown", *, batter
         if key == "neighbor_import_total_kwh":
             p["json_attributes_topic"] = state
             p["json_attributes_template"] = ("{{ {'estimat': true, 'de_la': value_json.get('neighbor_meter_since'), 'sursa': value_json.get('neighbor_meter_status'), "
-                                             "'consumatori_kwh': value_json.get('neighbor_load_kwh'), 'incarcare_ah': value_json.get('neighbor_charge_ah'), "
+                                             "'offset_kwh': value_json.get('neighbor_meter_offset_kwh'), 'consumatori_kwh': value_json.get('neighbor_load_kwh'), 'incarcare_ah': value_json.get('neighbor_charge_ah'), "
                                              "'incarcare_kwh': value_json.get('neighbor_charge_kwh'), 'vref_v': value_json.get('neighbor_meter_vref_v'), 'conversie': value_json.get('neighbor_conversion'), "
                                              "'tensiune_folosita_v': value_json.get('neighbor_conversion_v')} | tojson }}")
         if key == "protocol_version":
@@ -1347,7 +1378,7 @@ class MqttBridge:
 def poll_session(mb, bridge, cfg):
     product_info = None
     slow_data = {}
-    slow_day = None
+    slow_day = slow_serial = None
     battery_energy = BatteryEnergy()
     grid_meter = GridImportMeter()
     backup = BackupSupply()
@@ -1361,7 +1392,8 @@ def poll_session(mb, bridge, cfg):
 
     while True:
         start = time.monotonic()
-        data = read_fast(mb, retry_dc=product_info is not None, year_base=year_base)
+        data = read_fast(mb, retry_dc=product_info is not None, year_base=year_base,
+                         recover_grid=supported_profile(product_info or {}))
         if data is None:
             raise serial.SerialException("Fără date FC03 la 0x0100; verifică portul USB-B, adresa și masterul unic")
         logging.info("FC03 OK: SOC=%s%% Vbat=%s V, PV=%s V", data["battery_soc"],
@@ -1392,8 +1424,11 @@ def poll_session(mb, bridge, cfg):
             data.pop("pv_to_grid_today_kwh", None)  # F02C is reserved in the July V1.7 table
         data["rtc_year_base"] = year_base
         day = data.get("rtc_day")
-        if day and day != slow_day:
-            # The seven relative slots moved. Don't label yesterday's cached
+        serial_number = product_info.get("serial_number")
+        if serial_number != slow_serial:
+            thresholds = {}  # Vref inputs must belong to this unit as well
+        if (day and day != slow_day) or serial_number != slow_serial:
+            # The slots moved or the unit changed. Don't label yesterday's cached
             # values as today's history while the next slow read is pending.
             slow_data = {}
             next_slow = 0
@@ -1430,7 +1465,13 @@ def poll_session(mb, bridge, cfg):
         conversion = {"mode": cfg["energy_voltage_mode"], "max_gap": max_gap, "now": data.pop("_vbat_at", None)}
         battery_energy.apply(data, **conversion)
         if eligible:
-            grid_meter.apply(data, lambda: mb.read_registers(*BLOCKS["grid_import_totals"]), **conversion)
+            grid_meter.apply(data, lambda: mb.read_registers(*BLOCKS["grid_import_totals"]), **conversion,
+                             rebuild=cfg["ac_import_rebuild_from_history"], offset_kwh=cfg["ac_import_offset_kwh"],
+                             history_day=slow_day)
+            if grid_meter.waiting_history:
+                next_slow = min(next_slow, start + 60)  # recover missing pairs without waiting an hour
+        else:
+            data["neighbor_meter_status"] = "Index indisponibil: profil HF neidentificat (serie, cod model și APP necesare)."
         ac_at = data.pop("_ac_at", None)
         data["ac_load_source"] = ac_load_source(data, ac_at, max_gap)
         backup.apply(data, max_gap, sampled_at=ac_at)
@@ -1441,7 +1482,7 @@ def poll_session(mb, bridge, cfg):
         # Optional history and settings must not delay the first live sample.
         if start >= next_slow:
             slow_data = read_slow(mb)
-            slow_day = day
+            slow_day, slow_serial = day, serial_number
             if not editing:
                 thresholds = read_lcd_thresholds(mb, data)
             delay = cfg["slow_poll_interval"]
@@ -1502,7 +1543,7 @@ def main():
     cfg = load_config()
     logging.basicConfig(level=cfg["log_level"], stream=sys.stdout,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    logging.info("SRNE Invertor Modbus v3.7.1 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
+    logging.info("SRNE Invertor Modbus v3.7.2 | port=%s baud=%s 8N1 slave=%s mqtt_read_only=%s write_lock=%s | state=%s/state",
                  cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], cfg["read_only"], cfg["write_lock"], cfg["mqtt_topic_prefix"])
     mb = ModbusRTU(cfg["serial_port"], cfg["baud_rate"], cfg["modbus_address"], read_only=cfg["write_lock"], write_guard=deny_write)
     bridge = MqttBridge(cfg)

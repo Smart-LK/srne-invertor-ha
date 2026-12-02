@@ -30,7 +30,7 @@ Pentru ajutor sunt suficiente: calea USB aleasă, versiunea add-on-ului, 20–30
 
 ## 2. Actualizare în loc sau instalare nouă
 
-Folosește magazinul HAOS, **nu** copii în `/addons`. URL: `https://github.com/Smart-LK/srne-invertor-ha`. Dacă ai deja acest repo, fă backup inclusiv la datele add-on-ului și alege **Actualizare** când 3.7.1 apare în magazin. Nu schimba URL-ul depozitului sau calea USB care funcționează. Slug-ul rămâne `srne_invertor`; nu schimba prefixele existente. Pentru instalare nouă: **Magazin → ⋮ → Depozite → adaugă URL → SRNE Invertor Modbus → Instalează**.
+Folosește magazinul HAOS, **nu** copii în `/addons`. URL: `https://github.com/Smart-LK/srne-invertor-ha`. Dacă ai deja acest repo, fă backup inclusiv la datele add-on-ului și alege **Actualizare** când noua versiune apare în magazin. Nu schimba URL-ul depozitului sau calea USB care funcționează. Slug-ul rămâne `srne_invertor`; nu schimba prefixele existente. Pentru instalare nouă: **Magazin → ⋮ → Depozite → adaugă URL → SRNE Invertor Modbus → Instalează**.
 
 **De la 3.7.0 la 3.7.1:** după pornire, în dispozitivul MQTT **SRNE Invertor** apare modelul `HF2430S80-H`. Nu șterge dispozitivul: identificatorul bazat pe serie, entitățile și prefixele nu s-au schimbat. Dacă ai verificat deja LCD 39 și ai sincronizat cu `rtc_year_mode: base_2000`, păstrează acea opțiune; nu este nevoie de o nouă sincronizare.
 
@@ -50,6 +50,8 @@ Folosește magazinul HAOS, **nu** copii în `/addons`. URL: `https://github.com/
 | `read_extended_diagnostics` | `false` implicit. Activează [citiri FC03 de diagnostic](AUDIT-REGISTRE-HF.md) în R, maximum un bloc adițional per sondaj pe HF de 24 V, fără schimbarea contoarelor. |
 | `rtc_year_mode` | `unconfirmed` implicit: niciun an presupus la 39 sau P10. `base_2002` sau `base_2000` numai după comparația cu LCD 39; folosește octetul fiecărei înregistrări, nu anul curent al HA. Salvarea opțiunii și repornirea add-on-ului nu scriu în invertor. |
 | `energy_voltage_mode` | `interval` implicit: Vbat medie pentru **creșteri** în Ah, Vref la date insuficiente. `fixed` folosește mereu Vref pentru creșterile noi. Indexul acumulat nu se recalculează. |
+| `ac_import_rebuild_from_history` | `false` implicit. Activează numai după backup și verificarea propunerii în Energie. Reconstruiește din perechile AC-in ale celor șapte zile + azi **o singură dată per serie**, inclusiv cu `write_lock: true`. |
+| `ac_import_offset_kwh` | `0.0` implicit. Index în kWh **anterior** ferestrei de reconstrucție; nu este indexul de azi. Nu se reaplică la restart. [Pași, formulă, exemplu și continuitatea HA](PANEL.md#reconstrucție-din-istoric-și-offset). |
 | `mqtt_write_allowlist` | Lista locală de meniuri/acțiuni autorizate prin MQTT. `[]` interzice toate scrierile MQTT; nu afectează panoul sau CSV. Detalii și exemplu mai jos. |
 | `allow_service_commands` | `false`. Comenzile de service rămân blocate chiar dacă activezi editarea meniurilor. |
 | `write_limit_total_a`, `write_limit_ac_a`, `write_limit_pv_a` | `0`: meniul 07, 28, respectiv 36 este editabil **manual** în R/W (0–80 A), dar blocat pentru MQTT/CSV. Un plafon pozitiv se respectă și la editarea manuală. |
@@ -75,7 +77,9 @@ Apasă **Deschide interfața web** în pagina **SRNE Invertor Modbus**. Nu se co
 
 **În antet:** un cod LCD activ apare cu explicația în română, indiferent de fila deschisă. Ștergerea istoricului nu îl înlătură. În **Erori** verifică rezultatul **N → M înregistrări** după recitire, nu doar ACK din jurnal. Pe hartă V1.96/V2.04 poți vedea, de exemplu, **Buclă închisă (RS485 · SRNE/WOW)** și ambele etichete **BMS prin invertor**. Cu BMS dezactivat, numai SOC este estimat de invertor. La date lipsă nu apare o alertă BMS; pierderea de comunicație semnalată de aparat apare ca **LCD 58**. Nu umbla la cablul BMS ca să testezi.
 
-În **Energie** găsești **Import energie AC**. În HA Energy adaugă acest senzor la **Rețea electrică → Consum**, nu producția PV sau consumul total al casei. Așteaptă citirea contoarelor și Vref; un contor nou începe la zero. Dacă vii din 3.3.0, își păstrează indexul și data de început. Păstrează `/data` în backup. Compară diferențele de index cu contorul fizic pe aceeași perioadă și folosește-l pe cel fizic pentru decontare.
+În **Energie** găsești **Import energie AC**. În HA Energy adaugă acest senzor la **Rețea electrică → Consum**, nu producția PV sau consumul total al casei. Așteaptă citirea contoarelor și Vref; un contor nou începe implicit la zero. Dacă vii din 3.3.0, își păstrează indexul și data de început. Păstrează `/data` în backup. Compară diferențele de index cu contorul fizic pe aceeași perioadă și folosește-l pe cel fizic pentru decontare.
+
+**Dacă apare „Import energie AC: Necitit”**, deschide **Energie** și citește textul de sub index. În 3.7.1, **Contoare → Detalii de conversie Ah → kWh** arată „Sarcină din rețea astăzi” și „Încărcare din rețea astăzi”; din 3.7.2 sunt afișate împreună chiar sub index, cu estimarea de azi. Mesajul „Index cumulativ păstrat, dar suspendat” nu înseamnă că lipsesc datele zilnice. Poți folosi [reconstrucția din istoric și offset](PANEL.md#reconstrucție-din-istoric-și-offset); verifică întâi propunerea, nu seta o ediție de protocol presupusă. Nu șterge indexul, nu activa R/W și nu modifica un prag sau ceasul. [De ce o zi citibilă nu garantează disponibilitatea indexului HA](PANEL.md#contor-import-energie-ac).
 
 În **Setări CSV** poți descărca un instantaneu și previzualiza un import **fără scrieri**. Fișierul are cinci coloane, plus metadate în rânduri separate (data exportului, tip/model, APP, BootApp). Se aplică numai rândurile permise, individual.
 

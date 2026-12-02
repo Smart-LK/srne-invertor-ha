@@ -54,6 +54,8 @@ class RegisterAuditTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         manifest = yaml.safe_load((root / "ha-srne-modbus/config.yaml").read_text())
         defaults = {
+            "ac_import_rebuild_from_history": False,
+            "ac_import_offset_kwh": 0.0,
             "rtc_year_mode": "unconfirmed",
             "fault_history_clear_map": "disabled",
             "read_extended_diagnostics": False,
@@ -253,7 +255,7 @@ class RegisterAuditTests(unittest.TestCase):
                 ]
                 with (
                     patch.object(app, "read_product_info", return_value=PROFILE | {"model_code": model}),
-                    patch.object(app, "read_fast", side_effect=polls + [None]),
+                    patch.object(app, "read_fast", side_effect=polls + [None]) as fast,
                     patch.object(app, "read_panel", return_value={"bat_nominal_volt_v": nominal}),
                     patch.object(app, "read_lcd_thresholds", return_value={"bat_stop_soc_raw": 0x6405}),
                     patch.object(app, "read_slow", return_value={}),
@@ -263,6 +265,7 @@ class RegisterAuditTests(unittest.TestCase):
                 ):
                     app.poll_session(mb, bridge, app.DEFAULTS | {"read_extended_diagnostics": enabled})
                 sample = bridge.publish.call_args.args[0]
+                self.assertEqual([c.kwargs["recover_grid"] for c in fast.call_args_list], [False, model == 21, model == 21])
                 allowed = enabled and model == 21 and nominal == 24 and not editing
                 self.assertEqual(call(0xE118, 1) in mb.read_registers.call_args_list, allowed)
                 self.assertEqual("E118" in sample.get("register_diagnostics", {}), allowed)
@@ -378,8 +381,8 @@ class EraseAndIndexTests(unittest.TestCase):
                 "grid_load_today_kwh": 0.1,
             }
 
-            def sample(raw, read, now):
-                d = data | {"protocol_version_raw": raw}
+            def sample(raw, read, now, **fields):
+                d = data | {"protocol_version_raw": raw} | fields
                 meter.apply(d, read, now=now)
                 return d
 
@@ -388,12 +391,14 @@ class EraseAndIndexTests(unittest.TestCase):
             self.assertEqual(first["neighbor_import_total_kwh"], 0.528)
             (path,) = Path(tmp).glob("ac-in-meter-*.json")
             before = path.read_bytes()
-            for raw in (None, 170, 107, 0xFFFF):
+            for raw in (0, None, 170, 107, 0xFFFF):
                 meter = app.GridImportMeter(Path(tmp))
                 read = Mock(side_effect=AssertionError("no ambiguous F046 read"))
-                d = sample(raw, read, 3700)
+                d = sample(raw, read, 3700, battery_v_ref_v=None)  # use this index's saved reference
                 self.assertNotIn("neighbor_import_total_kwh", d)
                 self.assertIn("suspendat", d["neighbor_meter_status"])
+                self.assertEqual(d["grid_import_today_est_kwh"], 0.128)
+                self.assertEqual(d["neighbor_meter_since"], first["neighbor_meter_since"])
                 self.assertEqual(path.read_bytes(), before)
             final = sample(204, lambda: [92, 0, 58, 0], 7200)
             self.assertEqual(final["neighbor_import_total_kwh"], 0.856)

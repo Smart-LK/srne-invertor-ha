@@ -116,6 +116,52 @@ class MeterTests(unittest.TestCase):
         self.meter.apply(data, lambda: words, now=self.now)
         return data
 
+    def test_inverter_day_estimate_and_ha_index_without_battery_lifetime_ah(self):
+        battery = app.BatteryEnergy(self.directory)
+        totals = Mock(side_effect=AssertionError("001C=0: no F046 read"))
+        base = self.data | dict(protocol_version_raw=0, bat_nominal_volt_v=24,
+                                bat_float_chg_volt_v=31.6, bat_over_dischg_volt_v=24.2)
+        del base["battery_v_ref_v"]
+
+        def poll(at, ah, load, v):
+            d = base | dict(grid_charge_today_ah=ah, grid_load_today_kwh=load, battery_voltage=v)
+            battery.apply(d, now=at)
+            self.meter.apply(d, totals, now=at)
+            return d
+
+        for settings in ({"bat_nominal_volt_v": 48}, {"bat_float_chg_volt_v": None}, {"bat_float_chg_volt_v": 23}):
+            d = base | settings
+            battery.apply(d, now=900)
+            self.assertNotIn("battery_v_ref_v", d)
+            self.assertFalse(list(self.directory.iterdir()))
+        first = poll(1000, 10, 2, 29)
+        self.assertEqual(first["battery_v_ref_v"], 27.9)
+        self.assertNotIn("battery_charge_total_kwh", first)
+        self.assertFalse(list(self.directory.glob("battery-energy-*.json")))
+        self.assertEqual((first["grid_charge_today_est_kwh"], first["grid_import_today_est_kwh"]), (0.279, 2.279))
+        self.assertEqual(first["neighbor_import_total_kwh"], 0)  # not seeded with today's kWh
+        second = poll(1040, 11, 2.1, 31)
+        self.assertEqual(second["grid_import_today_est_kwh"], 2.407)  # today's 11 Ah at fixed Vref
+        self.assertEqual(second["neighbor_import_total_kwh"], 0.130)  # 0.1 kWh + one NEW Ah at mean 30 V
+        totals.assert_not_called()
+
+    def test_daily_missing_is_not_zero_and_status_names_the_missing_input(self):
+        for ah, load, day, missing in [(0, None, "26-12-01", "F03D"), (None, 0, "26-12-01", "F03C"),
+                                        (0, 0, None, "RTC"), (1, 2, "invalid", "RTC")]:
+            with self.subTest(ah=ah, load=load, day=day):
+                d = self.sample(None, protocol_version_raw=0, grid_charge_today_ah=ah, grid_load_today_kwh=load, rtc_day=day)
+                self.assertIn(missing, d["neighbor_meter_status"])
+                self.assertNotIn("neighbor_import_total_kwh", d)
+                self.assertEqual("grid_charge_today_est_kwh" in d, ah is not None)
+                self.assertEqual("grid_import_today_est_kwh" in d, None not in (ah, load))
+        self.assertFalse(list(self.directory.iterdir()))
+        d = self.sample(None, battery_v_ref_v=None, grid_charge_today_ah=10, grid_load_today_kwh=2)
+        self.assertIn("Vref", d["neighbor_meter_status"])
+        self.assertNotIn("grid_import_today_est_kwh", d)
+        self.assertNotIn("neighbor_import_total_kwh", d)
+        d = self.sample(None, protocol_version_raw=0, grid_charge_today_ah=0, grid_load_today_kwh=0)
+        self.assertEqual((d["grid_import_today_est_kwh"], d["neighbor_import_total_kwh"]), (0, 0))
+
     def test_lifetime_not_past_consumption_survives_restart_and_gap(self):
         self.assertEqual(lifetime_counts([0xFFFE, 1, 1, 2]), (131070, 131073))
         self.assertIsNone(lifetime_counts([1, 0, 0xFFFF, 0xFFFF]))

@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
+from grid_history import MAX_DAY_TICKS, GridWindow, HistoryNotReady, day_distance, valid_offset
 from meter_math import VoltageInterval, observed_vbat, plausible_delta, save_index
 from protocol_revision import MODERN_MAPS
 from rtc import valid_day_key
@@ -77,17 +78,105 @@ class Index:
         if self.source == "daily" and not valid_day_key(self.day):
             raise ValueError("zi RTC brută nevalidă")
 
+    @property
+    def value_kwh(self):
+        return self.sum_load / 10 + self.charge_wh / 1000
+
+
+@dataclass(frozen=True)
+class RebuiltIndex(Index):
+    offset_kwh: float  # before the oldest seeded day; never assigned to either energy component
+    gap_omitted: bool
+
+    def __post_init__(self):
+        super().__post_init__()
+        if (
+            self.source != "daily"
+            or not valid_offset(self.offset_kwh)
+            or type(self.gap_omitted) is not bool
+            or self.last_ah > min(MAX_DAY_TICKS, self.sum_ah)
+            or self.last_load > min(MAX_DAY_TICKS, self.sum_load)
+        ):
+            raise ValueError("index reconstruit nevalid")
+
+    @property
+    def value_kwh(self):
+        return self.offset_kwh + super().value_kwh
+
+    @classmethod
+    def seed(cls, window, day, timestamp, now, ref, offset_kwh):
+        sum_ah, sum_load = window.sum_with_today()
+        return cls(
+            source="daily",
+            since=timestamp,
+            vref=ref,
+            day=day,
+            last_ah=window.charge_today,
+            last_load=window.load_today,
+            ah_at=now,
+            load_at=now,
+            sum_ah=sum_ah,
+            sum_load=sum_load,
+            charge_wh=sum_ah * ref,
+            used_v=ref,
+            method="Istoric 7 zile + azi la Vref",
+            offset_kwh=offset_kwh,
+            gap_omitted=False,
+        )
+
+    def next_day(self, window, day, base, now):
+        gap = day_distance(self.day, day, base)
+        # The RTC may have been set forward rather than actually passing days.
+        # Host elapsed time is only a sanity bound; never use it to date a slot.
+        if gap < 1 or now - max(self.ah_at, self.load_at) < (gap - 1) * 86400 - 7200:
+            raise ValueError("Avans RTC incompatibil cu timpul scurs.")
+        ah, load = window.uncounted(gap, (self.last_ah, self.last_load))
+        if not plausible_step((0, 0), (ah, load), (now - self.ah_at, now - self.load_at)):
+            raise ValueError("Salt AC-in neplauzibil la schimbarea zilei.")
+        return replace(
+            self,
+            day=day,
+            last_ah=window.charge_today,
+            last_load=window.load_today,
+            ah_at=now,
+            load_at=now,
+            sum_ah=self.sum_ah + ah,
+            sum_load=self.sum_load + load,
+            charge_wh=self.charge_wh + ah * self.vref,
+            used_v=self.vref if ah else self.used_v,
+            method="Interval între zile la Vref" if ah else self.method,
+            gap_omitted=self.gap_omitted or gap > 7,
+        )
+
 
 class GridImportMeter:
     def __init__(self, directory=Path("/data")):
         self.directory = directory
         self.serial = self.index = self.candidate = self.error = None
+        self.waiting_history = False
 
     def load(self, sn, path):
         self.serial, self.index, self.candidate, self.error = sn, None, None, None
         self.voltage = VoltageInterval()
         self.upgrade_daily = False
+        # Adoption is explicit. A separate atomic checkpoint leaves the legacy
+        # file byte-for-byte intact. A damaged rebuilt checkpoint must NOT fall
+        # back to that older file or authorize another seed.
+        self.history_path = path.with_suffix(".history.json")
         try:
+            try:
+                record = json.loads(self.history_path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                pass
+            else:
+                if (
+                    not isinstance(record, dict)
+                    or type(record.get("version")) is not int
+                    or record.pop("version") != 1
+                ):
+                    raise ValueError("format de reconstrucție AC-in necunoscut")
+                self.index = RebuiltIndex(**record)
+                return
             saved = json.loads(path.read_text(encoding="utf-8"))
             # Migrate ONLY a complete v3.3 file. Price its historical Ah exactly
             # once with its own saved Vref; keep the same HA statistic and origin.
@@ -121,49 +210,108 @@ class GridImportMeter:
             self.error = "Index local nevalid; restaurează backup-ul add-on-ului."
             _LOGGER.error("Contor AC-in: %s (%s)", self.error, exc)
 
-    def apply(self, data, read_totals, *, now=None, mode="interval", max_gap=65):
+    def apply(
+        self,
+        data,
+        read_totals,
+        *,
+        now=None,
+        mode="interval",
+        max_gap=65,
+        rebuild=False,
+        offset_kwh=0.0,
+        history_day=None,
+    ):
         """Read/write local index only; read_totals is FC03 on the existing serial owner."""
+        self.waiting_history = False
         sn = data.get("serial_number")
         if not sn:
             return
         path = self.directory / f"ac-in-meter-{hashlib.sha256(sn.encode()).hexdigest()[:24]}.json"
         if sn != self.serial:
             self.load(sn, path)
+        current = self.index
+        ref = current.vref if current else data.get("battery_v_ref_v")
+        if type(ref) not in (float, int) or not 15 <= ref <= 40:
+            ref = None
+        rebuilt = isinstance(current, RebuiltIndex)
+        building = rebuild and not rebuilt
+        window = GridWindow.from_poll(data, history_day)
+        if rebuilt:
+            data["neighbor_meter_offset_kwh"] = current.offset_kwh
+        elif not self.error:
+            data["neighbor_history_days"] = window.coverage
+            data["neighbor_rebuild_offset_kwh"] = offset_kwh
+            if current:
+                data["neighbor_saved_index_kwh"] = round(current.value_kwh, 3)
+            if window.coverage == 7 and window.today is not None:
+                hist_ah, hist_load = window.sum_with_today()
+                data.update(neighbor_rebuild_charge_ah=hist_ah, neighbor_rebuild_load_kwh=hist_load / 10)
+                if ref is not None:
+                    data["neighbor_rebuild_preview_kwh"] = round(
+                        offset_kwh + (hist_load / 10 + hist_ah * ref / 1000), 3
+                    )
+        if current:
+            data.update(neighbor_meter_since=current.since, neighbor_meter_vref_v=current.vref)
+        # A separate view of the inverter's day, even when the HA index is
+        # suspended. This rounded display value is never an index increment.
+        if window.charge_today is not None and ref is not None:
+            charge_kwh = window.charge_today * ref / 1000
+            data["grid_charge_today_est_kwh"] = round(charge_kwh, 3)
+            if window.load_today is not None:
+                data["grid_import_today_est_kwh"] = round(window.load_today / 10 + charge_kwh, 3)
         if self.error:
             data["neighbor_meter_status"] = self.error
             return
-        now = time.time() if now is None else now
-        current = self.index
-        if current is None and data.get("battery_v_ref_v") is None:
-            data["neighbor_meter_status"] = "Inițializare: aștept Vref pentru componenta de încărcare."
+        if ref is None:
+            data["neighbor_meter_status"] = (
+                "Inițializare: Vref indisponibilă. Verifică pragurile 24 V (E009/E00D) și jurnalul add-on-ului."
+            )
             return
+        now = time.time() if now is None else now
         day = data.get("rtc_day")
-        daily = None
-        if data.get("grid_charge_today_ah") is not None and data.get("grid_load_today_kwh") is not None:
-            daily = data["grid_charge_today_ah"], round(data["grid_load_today_kwh"] * 10)
+        if not valid_day_key(day):
+            day = None
         # July 4 V1.7 says F046 is 0.1 kWh; a later revision under the SAME
         # version says Ah. F03C/F03D agree in both editions. Don't feed an
         # ambiguous lifetime word into a persistent Ah index, even on upgrade.
         qualified_totals = data.get("protocol_version_raw") in MODERN_MAPS
-        if current and current.source == "total" and not qualified_totals:
+        if not building and current and current.source == "total" and not qualified_totals:
             self.candidate, self.voltage = None, VoltageInterval()
-            data["neighbor_meter_status"] = "Index cumulativ păstrat, dar suspendat: 001C nu confirmă unitatea Ah la F046."
+            data["neighbor_meter_status"] = (
+                "Index cumulativ păstrat, dar suspendat: 001C nu confirmă unitatea Ah la F046."
+            )
             return
+        daily = window.today
         source = current.source if current else ("total" if qualified_totals else "daily")
+        if building:
+            source = "daily"  # an explicit rebuild never probes F046, even when currently qualified
         dated_counts = daily if day else None
         counts = lifetime_counts(read_totals()) if source == "total" else dated_counts
+        problem = "Totaluri cumulative AC-in (F046–F049) necitite"
         if (
             source == "total"
             and daily is not None
             and counts is not None
             and any(t < d for t, d in zip(counts, daily))
         ):
-            counts = None  # a lifetime component smaller than today's is not credible
+            counts = None
+            problem = "Total cumulativ AC-in mai mic decât componenta sa de azi"
         if current is None and (counts is None or counts == (0, 0)):
             counts, source = dated_counts, "daily"  # choose once: no source switch on a transient timeout
         if counts is None:
             self.voltage = VoltageInterval()
-            data["neighbor_meter_status"] = "Contoare AC-in necitite sau incoerente; index nemodificat."
+            if source == "daily" and data.get("grid_day_uncertain"):
+                problem = "Sondaj la miezul nopții; aștept F03C/F03D din aceeași zi RTC"
+            elif source == "daily":
+                inputs = (
+                    ("ziua RTC (020C–020E)", day),
+                    ("încărcarea din rețea (F03C)", window.charge_today),
+                    ("sarcina din rețea (F03D)", window.load_today),
+                )
+                missing = [label for label, value in inputs if value is None]
+                problem = "Citiri zilnice lipsă sau nevalide: " + ", ".join(missing)
+            data["neighbor_meter_status"] = problem + "; index nemodificat."
             return
 
         ah, load = counts
@@ -171,11 +319,26 @@ class GridImportMeter:
         status = (
             "Contoare cumulative AC-in" if source == "total" else "Diferențe din contoarele zilnice AC-in"
         )
-        if current is None:
+        if building:
+            if current and current.source == "daily" and day < current.day:
+                data["neighbor_meter_status"] = "Data RTC a revenit în trecut; reconstrucție amânată."
+                return
+            try:
+                new = RebuiltIndex.seed(window, day, data["timestamp"], now, ref, offset_kwh)
+            except ValueError as exc:
+                self.waiting_history = isinstance(exc, HistoryNotReady)
+                data["neighbor_meter_status"] = f"Reconstrucție în așteptare: {exc} Index nemodificat."
+                return
+            if current and round(new.value_kwh, 3) < round(current.value_kwh, 3):
+                data["neighbor_meter_status"] = (
+                    "Reconstrucție neaplicată: indexul propus e sub cel salvat. Verifică offsetul; nu am resetat contorul."
+                )
+                return
+        elif current is None:
             new = Index(
                 source,
                 data["timestamp"],
-                data["battery_v_ref_v"],
+                ref,
                 day if source == "daily" else "",
                 ah,
                 load,
@@ -184,13 +347,21 @@ class GridImportMeter:
                 0,
                 0,
                 0.0,
-                data["battery_v_ref_v"],
+                ref,
                 "Fără increment",
             )
         elif source == "daily" and day < current.day:
             self.voltage = VoltageInterval()
             data["neighbor_meter_status"] = "Data RTC a revenit în trecut; contor suspendat."
             return
+        elif rebuilt and day > current.day:
+            try:
+                new = current.next_day(window, day, data.get("rtc_year_base"), now)
+            except ValueError as exc:
+                self.waiting_history = isinstance(exc, HistoryNotReady)
+                self.voltage = VoltageInterval()
+                data["neighbor_meter_status"] = f"{exc} Index reconstruit nemodificat."
+                return
         elif source == "daily" and day > current.day:
             # Skip the interval crossing the reset/missed days; don't invent historical kWh.
             new = replace(current, day=day, last_ah=ah, last_load=load, ah_at=now, load_at=now)
@@ -216,6 +387,12 @@ class GridImportMeter:
                 sum_ah=current.sum_ah + ah - current.last_ah,
                 sum_load=current.sum_load + load - current.last_load,
             )
+        elif rebuilt:
+            # Keep the day checkpoint: rebasing it to a transient zero could
+            # charge the same day's history twice at the next rollover.
+            self.voltage = VoltageInterval()
+            data["neighbor_meter_status"] = "Salt sau regres în ziua RTC; index reconstruit nemodificat."
+            return
         else:
             # A fall, a high-word jump, or intermittent zero is NOT import. Rebase
             # without increment only after observing progression on the new series.
@@ -235,21 +412,39 @@ class GridImportMeter:
 
         if new != current or self.upgrade_daily:
             try:
-                save_index(path, {"version": 4 if new.source == "daily" else 2, **asdict(new)})
+                if isinstance(new, RebuiltIndex):
+                    save_index(self.history_path, {"version": 1, **asdict(new)})
+                else:
+                    save_index(path, {"version": 4 if new.source == "daily" else 2, **asdict(new)})
             except OSError as exc:
                 self.voltage = VoltageInterval()
                 data["neighbor_meter_status"] = "Index nesalvat; verifică spațiul din /data."
                 _LOGGER.error("Contor AC-in: %s", exc)
                 return
-            if current is None:
+            if building:
+                _LOGGER.info(
+                    "Index AC-in reconstruit o dată: %.3f kWh, inclusiv offset %.3f kWh.",
+                    new.value_kwh,
+                    offset_kwh,
+                )
+            elif current is None:
                 _LOGGER.info("Contor AC-in inițializat la 0 kWh (%s, Vref %.2f V).", status, new.vref)
             self.index = new
             self.upgrade_daily = False
-        if current is None or current.last_ah != ah or current.day != new.day or self.candidate:
+        if building or current is None or current.last_ah != ah or current.day != new.day or self.candidate:
             self.voltage.boundary()
         self.candidate = None
+        if isinstance(new, RebuiltIndex):
+            data["neighbor_meter_offset_kwh"] = new.offset_kwh
+            status = "Index reconstruit din 7 zile + azi; în continuare, diferențe zilnice AC-in."
+            if new.gap_omitted:
+                status += " Interval în afara memoriei de 7 zile omis."
+            if rebuild and offset_kwh != new.offset_kwh:
+                status += " Offsetul din configurare diferă; rămâne aplicat cel salvat."
+        else:
+            data["neighbor_saved_index_kwh"] = round(new.value_kwh, 3)
         data.update(
-            neighbor_import_total_kwh=round(new.sum_load / 10 + new.charge_wh / 1000, 3),
+            neighbor_import_total_kwh=round(new.value_kwh, 3),
             neighbor_load_kwh=new.sum_load / 10,
             neighbor_charge_ah=new.sum_ah,
             neighbor_meter_since=new.since,

@@ -77,7 +77,7 @@ Blocurile de polling FC03 din [smx_ii_24v.json](app/smx_ii_24v.json) au forma `[
 | F04B | Timp total pe rețea | h | panou/MQTT state |
 | F04A | Inv work total | h | total_increasing |
 
-**Contor AC-in (din 3.3.0):** în plus față de scanarea de bază, pe profilul recunoscut cu `001C=196` sau `204` se pot folosi totalurile de protocol F046–F049 (Ah din rețea, kWh pentru consumatori din rețea). F03C/F03D + RTC constituie alternativa zilnică la inițializare. F032–F033 nu sunt import; în hărțile recente sunt export. Fără ediție confirmată, un index cumulativ deja salvat se suspendă, nu se resetează. [Calcul, persistență și verificare cu contorul fizic](PANEL.md#contor-import-energie-ac).
+**Contor AC-in (din 3.3.0):** în plus față de scanarea de bază, pe profilul recunoscut cu `001C=196` sau `204` se pot folosi totalurile de protocol F046–F049 (Ah din rețea, kWh pentru consumatori din rețea). F03C/F03D + RTC constituie alternativa zilnică la inițializare. F032–F033 nu sunt import; în hărțile recente sunt export. Fără ediție confirmată, un index cumulativ deja salvat se suspendă, nu se resetează. Opțional poți [reconstrui o singură dată din istoric și offset](PANEL.md#reconstrucție-din-istoric-și-offset), fără F046 și fără scriere în invertor. [Calcul, persistență și verificare cu contorul fizic](PANEL.md#contor-import-energie-ac).
 
 ### P10 — Fault Records (F800-F9F0)
 

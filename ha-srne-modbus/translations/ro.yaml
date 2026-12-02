@@ -16,6 +16,12 @@ configuration:
   energy_voltage_mode:
     name: Tensiune pentru conversia incrementelor Ah în kWh
     description: interval folosește media Vbat observată în timp, cu Vref la date lipsă; fixed folosește numai Vref. Afectează doar creșterile viitoare.
+  ac_import_rebuild_from_history:
+    name: Reconstruiește o singură dată indexul de import AC
+    description: După verificarea previzualizării în Energie, însumează 7 zile încheiate + azi + offset. Păstrează fișierul anterior. Nu scrie în invertor. După reușită, poți dezactiva opțiunea; indexul continuă fără a repeta reconstrucția.
+  ac_import_offset_kwh:
+    name: Offset de import AC înaintea istoricului (kWh)
+    description: Indexul dinaintea celei mai vechi zile incluse, nu indexul de azi. Zero dacă întregul import este în fereastra citită. Se aplică o singură dată la reconstrucție, nu la fiecare pornire.
   rtc_year_mode:
     name: Anul ceasului invertorului (LCD 39 și istoric)
     description: Implicit unconfirmed arată YY brut, fără an calendaristic sau sincronizare. Alege baza numai după comparația cu anul de pe LCD 39. Schimbarea opțiunii nu scrie în invertor.
